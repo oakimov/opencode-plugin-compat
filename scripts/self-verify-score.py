@@ -113,22 +113,64 @@ def parse_outbound(line: str) -> dict:
     return fields
 
 
-def score_l3(provider: str, log: str) -> dict:
-    runs = []
+FOLLOW_UP_MARKER = "self-verify: follow-up boundary"
+
+
+def split_runs_at_follow_up(log: str) -> tuple[list[dict], list[dict], bool]:
+    """Split outbound Run lines into before/after the harness follow-up marker.
+
+    Without a marker, L3 cannot tell helper calls from the user continue turn.
+    """
+    before: list[dict] = []
+    after: list[dict] = []
+    seen_marker = False
     for line in log.splitlines():
-        if "outbound Run:" in line:
-            runs.append(parse_outbound(line))
-    if len(runs) < 2:
-        return row("L3", "failed", f"need >=2 outbound Run lines, found {len(runs)}")
-    first, second = runs[0], runs[1]
-    warm_diag = bool(re.search(r"cache diagnosis:.*continuity=warm", log))
+        if FOLLOW_UP_MARKER in line:
+            seen_marker = True
+            continue
+        if "outbound Run:" not in line:
+            continue
+        parsed = parse_outbound(line)
+        if seen_marker:
+            after.append(parsed)
+        else:
+            before.append(parsed)
+    return before, after, seen_marker
+
+
+def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
+    report = report or {}
+    before, after, seen_marker = split_runs_at_follow_up(log)
+    follow = report.get("followUp") if isinstance(report.get("followUp"), dict) else {}
+    if not seen_marker and not follow.get("delivered"):
+        return row(
+            "L3",
+            "failed",
+            "missing follow-up boundary (self-verify: follow-up boundary) before continue Run",
+        )
+    if not before or not after:
+        return row(
+            "L3",
+            "failed",
+            f"need outbound Run before and after follow-up; before={len(before)} after={len(after)}",
+        )
+    first, second = before[-1], after[0]
+    warm_after = bool(
+        re.search(
+            rf"{re.escape(FOLLOW_UP_MARKER)}[\s\S]*?cache diagnosis:.*continuity=warm",
+            log,
+        )
+    )
+    warm_diag = warm_after or (
+        bool(re.search(r"cache diagnosis:.*continuity=warm", log)) and seen_marker
+    )
     if provider == "devin":
         same = first.get("conversation") and first.get("conversation") == second.get("conversation")
         reused = second.get("checkpointLen", "0") not in ("0", "", None)
         prefix = "prefixHash=" in log and warm_diag
         if warm_diag or (same and reused) or prefix:
-            return row("L3", "passed", "warm continuity or retained conversation/checkpoint")
-        return row("L3", "failed", "no warm continuity after continue")
+            return row("L3", "passed", "warm continuity on post-follow-up Run")
+        return row("L3", "failed", "no warm continuity after follow-up boundary")
     conv_ok = first.get("conversation") and first.get("conversation") == second.get("conversation")
     try:
         ck = int(second.get("checkpointLen") or "0")
@@ -138,13 +180,13 @@ def score_l3(provider: str, log: str) -> dict:
     sys_ok = second.get("systemPromptLen") in ("0", None) or second.get("systemPromptLen") == "0"
     reuse_ok = second.get("requestContextReused") == "true"
     if conv_ok and ck > 0 and reset_ok and sys_ok and reuse_ok:
-        return row("L3", "passed", "post-continue Run retained conversation + checkpoint")
+        return row("L3", "passed", "post-follow-up Run retained conversation + checkpoint")
     if warm_diag and conv_ok and ck > 0:
-        return row("L3", "passed", "continuity=warm with retained conversation")
+        return row("L3", "passed", "continuity=warm with retained conversation after follow-up")
     return row(
         "L3",
         "failed",
-        f"post-continue fields conv={second.get('conversation')} "
+        f"post-follow-up fields conv={second.get('conversation')} "
         f"checkpointLen={second.get('checkpointLen')} reset={second.get('reset')} "
         f"systemPromptLen={second.get('systemPromptLen')} "
         f"requestContextReused={second.get('requestContextReused')}",
@@ -180,9 +222,14 @@ def expand_t4(report: dict, caps: dict) -> list[dict]:
     s = step(report, "t4")
     if s is None:
         return [row(f"T4{letter}", "blocked", "missing steps.t4") for letter in "abcdef"]
+    if s.get("blocked"):
+        ev = str(s.get("evidence") or "blocked")
+        return [row(f"T4{letter}", "blocked", ev) for letter in "abcdef"]
     if s.get("skipped"):
-        ev = str(s.get("evidence") or "skipped")
-        return [row(f"T4{letter}", "skipped", ev) for letter in "abcdef"]
+        # Capability claimed present but step skipped → blocked (verdict_for
+        # would also fail if these stay skipped).
+        ev = str(s.get("evidence") or "skipped despite todoList capability")
+        return [row(f"T4{letter}", "blocked", ev) for letter in "abcdef"]
     if s.get("ok") is True and not s.get("finalOpen"):
         ev = str(s.get("evidence") or "lifecycle ok")
         return [row(f"T4{letter}", "passed", ev) for letter in "abcdef"]
@@ -231,6 +278,12 @@ def score_cursor_plan(report: dict, log: str, caps: dict) -> list[dict]:
 
 
 def score_devin_bridge(report: dict, log: str) -> list[dict]:
+    # Refuse silent pass when the actor never inspected the advertised catalog.
+    if report.get("catalogInspected") is False:
+        return [
+            row("P1", "blocked", "advertised catalog not inspected; cannot prove no Cursor bridge"),
+            row("P2", "blocked", "advertised catalog not inspected"),
+        ]
     advertised = bool(report.get("cursorBridgeAdvertised"))
     emitted = bool(report.get("cursorBridgeEmitted")) or bool(
         re.search(r"EMITTED tool-call name=cursor_", log)
@@ -277,7 +330,7 @@ def build_rows(provider: str, host: str, log: str, report: dict, spec: dict) -> 
         score_l0(provider, log),
         score_l1(log),
         score_l2(log),
-        score_l3(provider, log),
+        score_l3(provider, log, report),
         score_l4(log),
     ]
     if provider == "cursor":
@@ -337,15 +390,15 @@ def verdict_for(rows: list[dict], spec: dict, report: dict, host: str) -> str:
     if caps.get("helper"):
         required.update(when.get("helper") or [])
     by_id = {r["id"]: r for r in rows}
+    # Rows required for pass (including requiredWhenPresent expansions) must
+    # actually pass. Skipping a capability that was declared present is a fail.
     for rid in required:
         r = by_id.get(rid)
         if r is None:
             return "incomplete"
         if r["result"] == "blocked":
             return "incomplete"
-        if r["result"] not in ("passed", "skipped"):
-            return "fail"
-        if r["result"] == "skipped" and rid in (spec.get("requiredForPass") or []):
+        if r["result"] != "passed":
             return "fail"
     for r in rows:
         if r["result"] == "blocked":

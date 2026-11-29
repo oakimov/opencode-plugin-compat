@@ -110,13 +110,16 @@ every run ends with `score.json` (`verdict: pass|fail|incomplete`) and exit
 scorer only (`test/self-verify-score.test.ts`).
 
 ```bash
+export SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1   # live runs: host --auto, unsandboxed
 OCP_EVAL_HOME=~/.cache/ocp-eval \
   ./scripts/self-verify-eval.sh --provider cursor|devin --host <host>
 python3 scripts/self-verify-score.py --provider … --host … \
   --log <run>/debug.log --report <run>/report.json --out <run>/score.json
 ```
 
-Details: [eval/self-verify/cursor/README.md](../eval/self-verify/cursor/README.md),
+`dsh` is an extension point until `SELF_VERIFY_DSH_HEADLESS` or a Playwright
+runner is supplied. Details:
+[eval/self-verify/cursor/README.md](../eval/self-verify/cursor/README.md),
 [eval/self-verify/devin/README.md](../eval/self-verify/devin/README.md).
 
 ```bash

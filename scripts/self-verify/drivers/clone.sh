@@ -27,9 +27,10 @@ if ! BIN="$(self_verify_resolve_bin "$HOST")"; then
   exit 0
 fi
 
-PROMPT_FILE="$ROOT/eval/self-verify/$PROVIDER/prompt.md"
-WORK="$(mktemp -d "/tmp/ocp-${PROVIDER}-self-verify-XXXXXX")"
-# Keep scratch for score evidence; cleaned by operator / tmp policy.
+PROMPT_FILE="$RUN_DIR/prompt.md"
+self_verify_build_prompt "$PROVIDER" "$PROMPT_FILE"
+WORK="$(mktemp -d "${RUN_DIR}/scratch-XXXXXX")"
+chmod 0700 "$WORK"
 ACTOR_REPORT="$RUN_DIR/actor.json"
 : >"$ACTOR_REPORT"
 
@@ -86,8 +87,11 @@ payload = {
     "steps": actor.get("steps") or {},
     "actor": actor.get("actor") or {"ask": [], "plan": []},
     "tools": actor.get("tools"),
+    "followUp": actor.get("followUp"),
+    "catalogInspected": actor.get("catalogInspected", True),
     "cursorBridgeAdvertised": actor.get("cursorBridgeAdvertised", False),
     "cursorBridgeEmitted": actor.get("cursorBridgeEmitted", False),
+    "cursorBridgeNames": actor.get("cursorBridgeNames") or [],
     "imageTargetExists": actor.get("imageTargetExists", False),
     "imageTargetSize": actor.get("imageTargetSize", 0),
 }

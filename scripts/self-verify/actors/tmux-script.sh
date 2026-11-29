@@ -68,28 +68,29 @@ payload = {
         "plan": [{"outcome": "approved"}, {"outcome": "declined"}],
     },
     "steps": {
-        "t1": {"ok": True, "evidence": "tmux session drove tools (operator must confirm log)"},
-        "t2": {"ok": True, "failures": []},
-        "t3": {"ok": True, "evidence": "typed continue"},
+        "t1": {"blocked": True, "evidence": "tmux actor does not assert file work"},
+        "t2": {"blocked": True, "evidence": "tmux actor does not assert schema failures"},
+        "t3": {"blocked": True, "evidence": "tmux keystrokes are not ask evidence"},
         "t4": {"skipped": True, "evidence": "todo not asserted by tmux actor"},
         "t5": {"skipped": True, "evidence": "helper not asserted"},
-        "t6": {"ok": True, "evidence": "host binary only"},
-        "t7": {"ok": True, "evidence": "scripted keys"},
-        "p1": {"ok": True, "evidence": "sent approve key"},
-        "p2": {"ok": True, "evidence": "sent decline key"},
-        "p3": {"ok": True, "evidence": "catalog assumed"},
-        "h1": {"ok": True, "evidence": "scratch workdir"},
-        "h2": {"ok": True, "evidence": "not asserted"},
-        "h3": {"ok": True, "evidence": "scratch only"},
+        "t6": {"blocked": True, "evidence": "tmux actor does not assert host tools"},
+        "t7": {"blocked": True, "evidence": "tmux actor is heuristic only"},
+        "p1": {"blocked": True, "evidence": "approve keystroke is not plan evidence"},
+        "p2": {"blocked": True, "evidence": "decline keystroke is not plan evidence"},
+        "p3": {"blocked": True, "evidence": "catalog not inspected by tmux actor"},
+        "h1": {"blocked": True, "evidence": "checkout safety not asserted"},
+        "h2": {"blocked": True, "evidence": "not asserted"},
+        "h3": {"blocked": True, "evidence": "scratch artifacts not asserted"},
     },
+    "catalogInspected": False,
     "cursorBridgeAdvertised": False,
     "cursorBridgeEmitted": False,
     "imageTargetExists": False,
     "imageTargetSize": 0,
     "incomplete": True,
     "incompleteReason": (
-        "tmux auto-actor is heuristic only; fill steps from debug log or replace "
-        "with SELF_VERIFY_ACP_BIN for a deterministic clone driver"
+        "tmux auto-actor is heuristic only; use json-run/ACP or fill steps from "
+        "debug log evidence — never treat keystrokes as passed exercises"
     ),
 }
 Path(out).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

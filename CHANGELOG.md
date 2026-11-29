@@ -8,11 +8,13 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 ### Added
 
-- On-demand host self-verify evals for Cursor and Devin on `mimo`, `kilo`, `pi`, `omp`, and `dsh`: `./scripts/self-verify-eval.sh` runs non-interactively in the background, auto-answers ask/plan gates, and always writes `score.json` with verdict `pass|fail|incomplete` (exit `0|1|2`). OpenCode is out of the matrix; see `eval/self-verify/`.
+- On-demand host self-verify evals for Cursor and Devin on `mimo`, `kilo`, `pi`, and `omp` (plus `dsh` as an operator-supplied extension point): `./scripts/self-verify-eval.sh` runs non-interactively, embeds the agent checklist in the prompt, requires `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1` for live unsandboxed `--auto` runs, writes private artifacts under `~/.cache/ocp-eval` by default, and always produces `score.json` with verdict `pass|fail|incomplete` (exit `0|1|2`). OpenCode is out of the matrix; see `eval/self-verify/`.
 - Manual Cursor Cloud Agent reviews can use the same Greptile-like `caeliq-reviewer` harness as the Cursor provider: isolated PR checks, structured preview approval, and optional `--token-env` on `post`, `threads`, and `complete-resolutions.py`.
 - `scripts/isolated-check.sh` runs trusted harness contracts (AGENTS.md boundaries and catalog order) against the PR head and its merge base; a failure already on the base is reported as pre-existing instead of failing the check. Re-reviews update the existing summary post and keep current-diff findings as native inline threads. Maintainer setup is documented in `docs/review-harness.md`.
 
 ### Fixed
+
+- Host self-verify scoring no longer invents todo/file/safety passes, accepts skipped rows that became required through `requiredWhenPresent`, or scores L3 from the first two Run lines without a follow-up boundary; Devin P1/P2 stay blocked until the advertised catalog is inspected; clone actors keep session ids in memory only; Pi/OMP RPC actors select `--model`, own a process group, and stop it on cancellation.
 
 - Isolated review checks detect each newly introduced boundary violation, even in files with an inherited violation. Moving an inherited violation to a different line keeps its classification.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dsh self-verify driver (non-interactive). Prefers headless profile; falls
-# back to Playwright auto-actor against the built Web CLI.
+# dsh self-verify driver — extension point until an operator supplies a runner.
+# Stock OCP does not bundle Playwright or a headless DSH profile for this eval.
 set -euo pipefail
 
 PROVIDER="" HOST="" RUN_DIR="" ROOT=""
@@ -17,14 +17,14 @@ done
 # shellcheck source=scripts/self-verify/common.sh
 source "$ROOT/scripts/self-verify/common.sh"
 
-PROMPT_FILE="$ROOT/eval/self-verify/$PROVIDER/prompt.md"
-WORK="$(mktemp -d "/tmp/ocp-${PROVIDER}-self-verify-XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+PROMPT_FILE="$RUN_DIR/prompt.md"
+self_verify_build_prompt "$PROVIDER" "$PROMPT_FILE"
+WORK="$(mktemp -d "${RUN_DIR}/scratch-XXXXXX")"
+chmod 0700 "$WORK"
 ACTOR_REPORT="$RUN_DIR/actor.json"
 
 DSH_BIN="${DSH_CLI_BIN:-}"
 if [[ -z "$DSH_BIN" ]]; then
-  # Prefer an already-built CLI on PATH named dsh, else incomplete with guidance.
   if command -v dsh >/dev/null 2>&1; then
     DSH_BIN="$(command -v dsh)"
   fi
@@ -34,6 +34,14 @@ if [[ -z "$DSH_BIN" ]]; then
   self_verify_write_incomplete \
     "$RUN_DIR/report.json" \
     "dsh binary not found; set DSH_CLI_BIN to built apps/cli/lib/bin.js and wire via ocp-dev" \
+    "$HOST" "$PROVIDER"
+  exit 0
+fi
+
+if [[ -z "${SELF_VERIFY_DSH_HEADLESS:-}" && "${SELF_VERIFY_PLAYWRIGHT:-}" != "1" ]]; then
+  self_verify_write_incomplete \
+    "$RUN_DIR/report.json" \
+    "dsh is an extension point: set SELF_VERIFY_DSH_HEADLESS=<runner> or SELF_VERIFY_PLAYWRIGHT=1 + SELF_VERIFY_PLAYWRIGHT_BIN (no bundled DSH auto-actor)" \
     "$HOST" "$PROVIDER"
   exit 0
 fi
@@ -49,7 +57,7 @@ set -e
 if [[ "$pw" -ne 0 ]]; then
   self_verify_write_incomplete \
     "$RUN_DIR/report.json" \
-    "dsh Playwright/headless auto-actor unavailable (exit $pw); use built node …/bin.js web with OCP patch" \
+    "dsh operator runner failed (exit $pw)" \
     "$HOST" "$PROVIDER"
   exit 0
 fi
@@ -63,14 +71,18 @@ payload = {
     "host": host,
     "provider": provider,
     "scratch": work,
+    "model": actor.get("model"),
     "capabilities": actor.get("capabilities") or {
-        "ask": True, "plan": provider == "cursor", "todoList": True,
-        "helper": True, "imageSave": provider == "cursor",
+        "ask": True, "plan": provider == "cursor", "todoList": False,
+        "helper": False, "imageSave": False,
     },
     "steps": actor.get("steps") or {},
     "actor": actor.get("actor") or {"ask": [], "plan": []},
+    "followUp": actor.get("followUp"),
+    "catalogInspected": actor.get("catalogInspected", False),
     "cursorBridgeAdvertised": actor.get("cursorBridgeAdvertised", False),
     "cursorBridgeEmitted": actor.get("cursorBridgeEmitted", False),
+    "cursorBridgeNames": actor.get("cursorBridgeNames") or [],
     "imageTargetExists": actor.get("imageTargetExists", False),
     "imageTargetSize": actor.get("imageTargetSize", 0),
 }

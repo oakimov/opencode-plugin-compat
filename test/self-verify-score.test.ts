@@ -111,6 +111,81 @@ describe("self-verify-score", () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   }, TIMEOUT)
+
+  test("requiredWhenPresent skips fail when capability is claimed", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-t4-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      fs.copyFileSync(fixture("cursor", "pass").log, log)
+      const body = JSON.parse(fs.readFileSync(fixture("cursor", "pass").report, "utf8"))
+      body.capabilities.todoList = true
+      body.steps.t4 = { skipped: true, evidence: "actor skipped despite todoList" }
+      fs.writeFileSync(report, JSON.stringify(body, null, 2) + "\n")
+      const result = score([
+        "--provider", "cursor", "--host", "omp",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).not.toBe(0)
+      const payload = JSON.parse(result.stdout)
+      expect(["fail", "incomplete"]).toContain(payload.verdict)
+      const t4a = payload.rows.find((r: { id: string }) => r.id === "T4a")
+      expect(t4a.result).not.toBe("skipped")
+      expect(t4a.result).not.toBe("passed")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("L3 fails without follow-up boundary marker", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      const raw = fs.readFileSync(fixture("cursor", "pass").log, "utf8")
+        .split("\n")
+        .filter((line) => !line.includes("self-verify: follow-up boundary"))
+        .join("\n")
+      fs.writeFileSync(log, raw)
+      const body = JSON.parse(fs.readFileSync(fixture("cursor", "pass").report, "utf8"))
+      delete body.followUp
+      fs.writeFileSync(report, JSON.stringify(body, null, 2) + "\n")
+      const result = score([
+        "--provider", "cursor", "--host", "omp",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).toBe(1)
+      const l3 = JSON.parse(result.stdout).rows.find((r: { id: string }) => r.id === "L3")
+      expect(l3.result).toBe("failed")
+      expect(l3.evidence).toMatch(/follow-up boundary/i)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("Devin bridge rows block when catalog was not inspected", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-p1-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      fs.copyFileSync(fixture("devin", "pass").log, log)
+      const body = JSON.parse(fs.readFileSync(fixture("devin", "pass").report, "utf8"))
+      body.catalogInspected = false
+      body.cursorBridgeAdvertised = false
+      body.cursorBridgeEmitted = false
+      fs.writeFileSync(report, JSON.stringify(body, null, 2) + "\n")
+      const result = score([
+        "--provider", "devin", "--host", "pi",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).toBe(2)
+      const payload = JSON.parse(result.stdout)
+      expect(payload.verdict).toBe("incomplete")
+      expect(payload.rows.find((r: { id: string }) => r.id === "P1").result).toBe("blocked")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
 })
 
 describe("self-verify-eval", () => {
@@ -147,6 +222,35 @@ describe("self-verify-eval", () => {
     }
   }, TIMEOUT)
 
+  test("live driver without unsandboxed ACK exits incomplete", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ocp-eval-home-"))
+    try {
+      const result = spawnSync("bash", [
+        EVAL, "--provider", "cursor", "--host", "omp",
+      ], {
+        cwd: ROOT,
+        env: {
+          ...env,
+          OCP_EVAL_HOME: home,
+          CURSOR_API_KEY: "test-key",
+          SELF_VERIFY_I_ACCEPT_UNSANDBOXED: "",
+        },
+        encoding: "utf8",
+        timeout: TIMEOUT,
+      })
+      expect(result.status).toBe(2)
+      const runs = fs.readdirSync(home)
+      expect(runs.length).toBe(1)
+      const scorePath = path.join(home, runs[0]!, "score.json")
+      expect(fs.existsSync(scorePath)).toBe(true)
+      const payload = JSON.parse(fs.readFileSync(scorePath, "utf8"))
+      expect(payload.verdict).toBe("incomplete")
+      expect(payload.rows[0].evidence).toMatch(/UNSANDBOXED|unsandboxed/i)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("live driver without credential exits incomplete", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ocp-eval-home-"))
     try {
@@ -159,6 +263,7 @@ describe("self-verify-eval", () => {
           OCP_EVAL_HOME: home,
           CURSOR_API_KEY: "",
           DEVIN_API_KEY: "",
+          SELF_VERIFY_I_ACCEPT_UNSANDBOXED: "1",
         },
         encoding: "utf8",
         timeout: TIMEOUT,

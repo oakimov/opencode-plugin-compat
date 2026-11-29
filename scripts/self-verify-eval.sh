@@ -12,20 +12,25 @@ source "$ROOT/scripts/self-verify/common.sh"
 PROVIDER=""
 HOST=""
 SCORE_ONLY=""
-RUN_ID=""
 
 usage() {
   cat <<EOF
 Usage:
   OCP_EVAL_HOME=~/.cache/ocp-eval \\
+  SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1 \\
     $0 --provider cursor|devin --host mimo|kilo|pi|omp|dsh
 
   $0 --provider … --host … --score-only <run-dir>
 
 Environment:
-  OCP_EVAL_HOME   artifact root (default: \$TMPDIR/ocp-eval or /tmp/ocp-eval)
-  CURSOR_API_KEY  required for live Cursor runs
-  DEVIN_API_KEY   required for live Devin runs (quote tokens with \$)
+  OCP_EVAL_HOME                 private artifact root (default: ~/.cache/ocp-eval)
+  SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1
+                                required for live runs: host starts with auto-
+                                approval and inherits live provider credentials;
+                                confine the run (dedicated user/container) yourself
+  SELF_VERIFY_MODEL             optional host model id (default per provider)
+  CURSOR_API_KEY / DEVIN_API_KEY
+                                required for the matching live provider
 
 Writes <OCP_EVAL_HOME>/<run-id>/{debug.log,report.json,score.json}.
 EOF
@@ -46,8 +51,7 @@ done
 self_verify_require_provider "$PROVIDER"
 self_verify_require_host "$HOST"
 
-HOME_ROOT="${OCP_EVAL_HOME:-${TMPDIR:-/tmp}/ocp-eval}"
-mkdir -p "$HOME_ROOT"
+HOME_ROOT="$(self_verify_eval_home)"
 
 if [[ -n "$SCORE_ONLY" ]]; then
   [[ -d "$SCORE_ONLY" ]] || self_verify_die "score-only dir missing: $SCORE_ONLY"
@@ -61,12 +65,23 @@ if [[ -n "$SCORE_ONLY" ]]; then
   exit "$code"
 fi
 
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-${PROVIDER}-${HOST}-$$"
-RUN_DIR="$HOME_ROOT/$RUN_ID"
-mkdir -p "$RUN_DIR"
-: >"$RUN_DIR/debug.log"
-
+RUN_DIR="$(self_verify_make_run_dir "$HOME_ROOT")"
 echo "SELF_VERIFY_RUN=$RUN_DIR"
+
+if [[ "${SELF_VERIFY_I_ACCEPT_UNSANDBOXED:-}" != "1" ]]; then
+  self_verify_write_incomplete \
+    "$RUN_DIR/report.json" \
+    "live eval refused: set SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1 (host --auto with live credentials is unsandboxed; use a dedicated user/container)" \
+    "$HOST" \
+    "$PROVIDER"
+  set +e
+  self_verify_score_run "$PROVIDER" "$HOST" "$RUN_DIR"
+  code=$?
+  set -e
+  echo "SELF_VERIFY_VERDICT=incomplete" >&2
+  echo "self-verify-eval: refusing unsandboxed live run without SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1" >&2
+  exit "$code"
+fi
 
 if ! self_verify_credential_ok "$PROVIDER"; then
   if [[ "$PROVIDER" == "devin" ]]; then

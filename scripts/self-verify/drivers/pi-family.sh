@@ -25,9 +25,12 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
   exit 0
 fi
 
-PROMPT_FILE="$ROOT/eval/self-verify/$PROVIDER/prompt.md"
-WORK="$(mktemp -d "/tmp/ocp-${PROVIDER}-self-verify-XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+PROMPT_FILE="$RUN_DIR/prompt.md"
+self_verify_build_prompt "$PROVIDER" "$PROMPT_FILE"
+WORK="$(mktemp -d "${RUN_DIR}/scratch-XXXXXX")"
+chmod 0700 "$WORK"
+# Do not delete scratch while the RPC actor may still own children; actor
+# cleanup waits for the process group first. Keep scratch for evidence.
 ACTOR_REPORT="$RUN_DIR/actor.json"
 
 set +e
@@ -55,16 +58,21 @@ payload = {
     "host": host,
     "provider": provider,
     "scratch": work,
+    "model": actor.get("model"),
     "capabilities": actor.get("capabilities") or {
-        "ask": True, "plan": provider == "cursor", "todoList": True,
-        "helper": True, "imageSave": provider == "cursor",
+        "ask": True, "plan": provider == "cursor", "todoList": False,
+        "helper": False, "imageSave": False,
     },
     "steps": actor.get("steps") or {},
     "actor": actor.get("actor") or {"ask": [], "plan": []},
+    "followUp": actor.get("followUp"),
+    "catalogInspected": actor.get("catalogInspected", False),
     "cursorBridgeAdvertised": actor.get("cursorBridgeAdvertised", False),
     "cursorBridgeEmitted": actor.get("cursorBridgeEmitted", False),
+    "cursorBridgeNames": actor.get("cursorBridgeNames") or [],
     "imageTargetExists": actor.get("imageTargetExists", False),
     "imageTargetSize": actor.get("imageTargetSize", 0),
+    "tools": actor.get("tools"),
 }
 if actor.get("incomplete"):
     payload["incomplete"] = True

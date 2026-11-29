@@ -81,6 +81,68 @@ self_verify_credential_ok() {
   fi
 }
 
+# Private artifact root: operator home cache by default (never world-writable /tmp).
+self_verify_eval_home() {
+  local home="${OCP_EVAL_HOME:-${HOME}/.cache/ocp-eval}"
+  if [[ -L "$home" ]]; then
+    self_verify_die "OCP_EVAL_HOME must not be a symlink: $home"
+  fi
+  mkdir -m 0700 -p "$home" || self_verify_die "cannot create OCP_EVAL_HOME=$home"
+  chmod 0700 "$home" 2>/dev/null || true
+  if [[ ! -d "$home" || -L "$home" ]]; then
+    self_verify_die "OCP_EVAL_HOME is not a private directory: $home"
+  fi
+  printf '%s\n' "$home"
+}
+
+# Exclusive run directory under the private home (unpredictable suffix).
+self_verify_make_run_dir() {
+  local home="$1"
+  local run
+  run="$(mktemp -d "${home}/run-XXXXXX")" || self_verify_die "mktemp failed under $home"
+  chmod 0700 "$run"
+  if [[ -L "$run" ]]; then
+    rm -rf "$run"
+    self_verify_die "run dir resolved as symlink"
+  fi
+  # Refuse to clobber a pre-planted debug.log (symlink or existing file).
+  if [[ -e "$run/debug.log" || -L "$run/debug.log" ]]; then
+    rm -rf "$run"
+    self_verify_die "refusing pre-existing debug.log in fresh run dir"
+  fi
+  (umask 0077; : >"$run/debug.log") || {
+    rm -rf "$run"
+    self_verify_die "cannot create private debug.log"
+  }
+  printf '%s\n' "$run"
+}
+
+# Combine prompt header + embedded checklist into a single file for the actor.
+self_verify_build_prompt() {
+  local provider="$1" dest="$2"
+  local base="$ROOT/eval/self-verify/$provider"
+  [[ -f "$base/prompt.md" ]] || self_verify_die "missing $base/prompt.md"
+  [[ -f "$base/checklist.md" ]] || self_verify_die "missing $base/checklist.md"
+  {
+    cat "$base/prompt.md"
+    printf '\n'
+    cat "$base/checklist.md"
+  } >"$dest"
+}
+
+self_verify_default_model() {
+  local provider="$1"
+  if [[ -n "${SELF_VERIFY_MODEL:-}" ]]; then
+    printf '%s\n' "$SELF_VERIFY_MODEL"
+    return 0
+  fi
+  if [[ "$provider" == "cursor" ]]; then
+    printf '%s\n' "cursor/default"
+  else
+    printf '%s\n' "devin/swe-1-6"
+  fi
+}
+
 self_verify_write_incomplete() {
   local report="$1" reason="$2" host="$3" provider="$4"
   python3 - "$report" "$reason" "$host" "$provider" <<'PY'
@@ -94,6 +156,7 @@ payload = {
     "capabilities": {},
     "steps": {},
     "actor": {"ask": [], "plan": []},
+    "catalogInspected": False,
 }
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(payload, fh, indent=2)

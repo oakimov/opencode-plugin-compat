@@ -5,5 +5,6 @@ outbound Run: conversation=conv-1 checkpointLen=0 reset=true systemPromptLen=120
 turn usage validation: status=ok
 cache diagnosis: continuity=cold coldReason=no-checkpoint session=main
 perModelCallCache=unavailable
+self-verify: follow-up boundary
 outbound Run: conversation=conv-2 checkpointLen=0 reset=true systemPromptLen=800 requestContextReused=false
 cache diagnosis: continuity=cold coldReason=remint session=main

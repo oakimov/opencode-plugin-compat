@@ -6,6 +6,7 @@ outbound Run: conversation=conv-1 checkpointLen=0 reset=true systemPromptLen=120
 turn usage validation: status=ok
 cache diagnosis: continuity=cold coldReason=no-checkpoint session=main
 perModelCallCache=unavailable
+self-verify: follow-up boundary
 outbound Run: conversation=conv-1 checkpointLen=4096 reset=false systemPromptLen=0 requestContextReused=true
 cache diagnosis: continuity=warm session=main
 BRIDGED create_plan bridge=approve

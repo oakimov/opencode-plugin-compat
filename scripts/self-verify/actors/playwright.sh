@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# DSH Web auto-actor via Playwright when SELF_VERIFY_PLAYWRIGHT=1 and a runner
-# script is provided. Otherwise exits non-zero so the dsh driver records incomplete.
+# DSH extension point — not a bundled ready-to-run actor.
+#
+# OCP does not ship a Playwright or headless DSH runner. Operators who need a
+# live dsh eval must supply one of:
+#   SELF_VERIFY_DSH_HEADLESS=<script>   # preferred headless profile runner
+#   SELF_VERIFY_PLAYWRIGHT=1 and SELF_VERIFY_PLAYWRIGHT_BIN=<runner>
+# Until then the dsh driver records incomplete (supported host, unsupported
+# bundled automation).
 set -euo pipefail
 
 OUT="" BIN="" PROVIDER="" WORK=""
@@ -15,22 +21,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${SELF_VERIFY_PLAYWRIGHT:-}" != "1" ]]; then
-  # Optional headless profile path without Playwright.
-  if [[ -n "${SELF_VERIFY_DSH_HEADLESS:-}" ]]; then
-    exec bash "$SELF_VERIFY_DSH_HEADLESS" --bin "$BIN" --provider "$PROVIDER" --work "$WORK" --out "$OUT"
+if [[ -n "${SELF_VERIFY_DSH_HEADLESS:-}" ]]; then
+  [[ -x "${SELF_VERIFY_DSH_HEADLESS}" || -f "${SELF_VERIFY_DSH_HEADLESS}" ]] || {
+    echo "playwright actor: SELF_VERIFY_DSH_HEADLESS is not a runnable script" >&2
+    exit 1
+  }
+  exec bash "$SELF_VERIFY_DSH_HEADLESS" --bin "$BIN" --provider "$PROVIDER" --work "$WORK" --out "$OUT"
+fi
+
+if [[ "${SELF_VERIFY_PLAYWRIGHT:-}" == "1" ]]; then
+  if [[ -z "${SELF_VERIFY_PLAYWRIGHT_BIN:-}" ]]; then
+    echo "playwright actor: SELF_VERIFY_PLAYWRIGHT=1 requires SELF_VERIFY_PLAYWRIGHT_BIN" >&2
+    exit 1
   fi
-  echo "playwright actor: set SELF_VERIFY_PLAYWRIGHT=1 and SELF_VERIFY_PLAYWRIGHT_BIN, or SELF_VERIFY_DSH_HEADLESS" >&2
-  exit 1
+  export SELF_VERIFY_ACTOR_OUT="$OUT"
+  export SELF_VERIFY_DSH_BIN="$BIN"
+  export SELF_VERIFY_PROVIDER="$PROVIDER"
+  export SELF_VERIFY_WORK="$WORK"
+  exec "$SELF_VERIFY_PLAYWRIGHT_BIN"
 fi
 
-if [[ -z "${SELF_VERIFY_PLAYWRIGHT_BIN:-}" ]]; then
-  echo "playwright actor: SELF_VERIFY_PLAYWRIGHT_BIN unset" >&2
-  exit 1
-fi
-
-export SELF_VERIFY_ACTOR_OUT="$OUT"
-export SELF_VERIFY_DSH_BIN="$BIN"
-export SELF_VERIFY_PROVIDER="$PROVIDER"
-export SELF_VERIFY_WORK="$WORK"
-exec "$SELF_VERIFY_PLAYWRIGHT_BIN"
+echo "dsh actor: extension point only — set SELF_VERIFY_DSH_HEADLESS or SELF_VERIFY_PLAYWRIGHT=1 + SELF_VERIFY_PLAYWRIGHT_BIN" >&2
+exit 1

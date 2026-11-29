@@ -6,12 +6,14 @@ Non-interactive, background scored eval for OCP hosts **mimo**, **kilo**,
 **pi**, **omp**, and **dsh** (not OpenCode):
 
 ```bash
+export SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1
 OCP_EVAL_HOME=~/.cache/ocp-eval \
   ./scripts/self-verify-eval.sh --provider cursor --host <host>
 ```
 
 See `eval/self-verify/cursor/README.md`. Exit `0`/`1`/`2` =
-`pass`/`fail`/`incomplete`. `bun test` only covers the scorer fixtures.
+`pass`/`fail`/`incomplete`. Live runs are unsandboxed. `dsh` needs an
+operator-supplied runner. `bun test` only covers the scorer fixtures.
 
 ## Manual paste (fallback)
 

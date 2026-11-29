@@ -3,18 +3,12 @@
 Non-interactive harness prompt for Devin models only. Do not use Cursor models
 or `CURSOR_PROVIDER_*`. Ask gates are answered by the host auto-actor
 (`continue`). Do not wait for a human. Do not manufacture Cursor plan/image
-bridges. Stay in one session. Scratch via
-`mktemp -d /tmp/ocp-devin-self-verify-XXXXXX`.
+bridges. Stay in one session. The workdir is already the harness scratch
+directory — stay inside it.
 
-Follow the capability checklist from
-`docs/guides/devin-ocp-self-verify.md` Agent prompt, except:
-
-1. When an ask tool is advertised, call it once; the auto-actor answers
-   `continue`.
-2. Confirm no Cursor-private bridge tools are advertised; do not call any if
-   present.
-3. Do not print a self-score table; the harness scores from the debug log and
-   `report.json`.
+The detailed checklist is embedded below this header (the harness submits it
+with the prompt; do not look for a repo-relative guide path).
 
 Complete tools, todos when present, helper if present, follow-up for warm cache
-(L3), then stop.
+(L3), confirm no Cursor-private bridge is advertised, then stop. Do not print a
+self-score table.
