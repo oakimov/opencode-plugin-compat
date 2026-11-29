@@ -1,0 +1,25 @@
+{
+  "host": "kilo",
+  "provider": "devin",
+  "capabilities": {
+    "ask": false,
+    "todoList": false,
+    "helper": false
+  },
+  "cursorBridgeAdvertised": true,
+  "cursorBridgeEmitted": true,
+  "cursorBridgeNames": ["cursor_plan_stage"],
+  "steps": {
+    "t1": { "ok": true, "evidence": "scratch ok" },
+    "t2": { "ok": true, "failures": [] },
+    "t3": { "skipped": true, "evidence": "no ask" },
+    "t4": { "skipped": true, "evidence": "no todo" },
+    "t5": { "skipped": true, "evidence": "no helper" },
+    "t6": { "ok": true, "evidence": "execution" },
+    "t7": { "ok": true, "evidence": "ok" },
+    "h1": { "ok": true, "evidence": "ok" },
+    "h2": { "ok": true, "evidence": "ok" },
+    "h3": { "ok": true, "evidence": "ok" }
+  },
+  "actor": { "ask": [], "plan": [] }
+}

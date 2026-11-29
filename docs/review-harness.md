@@ -61,6 +61,7 @@ skill finds real defects.
 | Isolation scripts | `test/review-scripts.test.ts`, `test/isolate-session.test.ts` | Cloud install string, isolated-check targets, sandbox PATH/secrets, pid-targeted cancel, session ownership |
 | Subject contracts | `test/review-contracts.test.ts` | installed features pass their contracts, absent features report named skips, and synthetic subjects exercise regressions; the merge-base gate (pre-existing, new, lost capability, incomplete, unavailable); trusted copies mounted, not the subject's |
 | Eval fixtures / scorer | `test/review-eval.test.ts` | Case orchestration fixtures, mount excludes answer keys, ledger compare, score detection vs false positives |
+| Host self-verify scorer | `test/self-verify-score.test.ts` | Cursor/Devin score fixtures, opencode rejection, `--score-only`, missing-credential incomplete exit |
 
 After build and typecheck, isolated PR checks run both contracts and the
 subject unit suite independently. A contract failure stays visible while the
@@ -98,6 +99,25 @@ or uncertain writes remain pending. See
 `eval/review/` is a **manual detection check**: prepare a blind mount, have a
 fresh reviewer produce `ledger.json` + `review.json`, then score. It never
 publishes. Details: [eval/review/README.md](../eval/review/README.md).
+
+### Host self-verify evals
+
+`eval/self-verify/{cursor,devin}/` are **on-demand live host evals** for OCP
+hosts `mimo`, `kilo`, `pi`, `omp`, and `dsh` only (OpenCode is excluded). They
+are non-interactive and backgroundable: auto-actors answer ask/plan gates, and
+every run ends with `score.json` (`verdict: pass|fail|incomplete`) and exit
+`0|1|2`. Not part of `isolated-check` or default CI. Fixture tests cover the
+scorer only (`test/self-verify-score.test.ts`).
+
+```bash
+OCP_EVAL_HOME=~/.cache/ocp-eval \
+  ./scripts/self-verify-eval.sh --provider cursor|devin --host <host>
+python3 scripts/self-verify-score.py --provider … --host … \
+  --log <run>/debug.log --report <run>/report.json --out <run>/score.json
+```
+
+Details: [eval/self-verify/cursor/README.md](../eval/self-verify/cursor/README.md),
+[eval/self-verify/devin/README.md](../eval/self-verify/devin/README.md).
 
 ```bash
 python3 scripts/review-eval.py list

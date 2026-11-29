@@ -8,6 +8,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 ### Added
 
+- On-demand host self-verify evals for Cursor and Devin on `mimo`, `kilo`, `pi`, `omp`, and `dsh`: `./scripts/self-verify-eval.sh` runs non-interactively in the background, auto-answers ask/plan gates, and always writes `score.json` with verdict `pass|fail|incomplete` (exit `0|1|2`). OpenCode is out of the matrix; see `eval/self-verify/`.
 - Manual Cursor Cloud Agent reviews can use the same Greptile-like `caeliq-reviewer` harness as the Cursor provider: isolated PR checks, structured preview approval, and optional `--token-env` on `post`, `threads`, and `complete-resolutions.py`.
 - `scripts/isolated-check.sh` runs trusted harness contracts (AGENTS.md boundaries and catalog order) against the PR head and its merge base; a failure already on the base is reported as pre-existing instead of failing the check. Re-reviews update the existing summary post and keep current-diff findings as native inline threads. Maintainer setup is documented in `docs/review-harness.md`.
 

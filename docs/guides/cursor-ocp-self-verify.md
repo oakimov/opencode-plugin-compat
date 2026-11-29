@@ -1,5 +1,20 @@
 # Cursor + OCP self-verify prompt
 
+## Harness (preferred)
+
+Non-interactive, background scored eval for OCP hosts **mimo**, **kilo**,
+**pi**, **omp**, and **dsh** (not OpenCode):
+
+```bash
+OCP_EVAL_HOME=~/.cache/ocp-eval \
+  ./scripts/self-verify-eval.sh --provider cursor --host <host>
+```
+
+See `eval/self-verify/cursor/README.md`. Exit `0`/`1`/`2` =
+`pass`/`fail`/`incomplete`. `bun test` only covers the scorer fixtures.
+
+## Manual paste (fallback)
+
 Live check that Cursor models work on a stock host (native OpenCode, or
 another harness through OCP). The usual
 user message is along the lines of `execute tests in

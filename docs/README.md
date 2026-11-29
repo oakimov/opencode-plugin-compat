@@ -25,8 +25,9 @@ install, local development, per-host internals, and verification.
 | [`../packages/pi-bridge/README.md`](../packages/pi-bridge/README.md) | pi-bridge config reference + pi/omp host-difference table |
 | [`../packages/dsh-bridge/README.md`](../packages/dsh-bridge/README.md) | dsh-bridge contract + Cordis patch config |
 | [`../TESTING.md`](../TESTING.md) | Manual local dev — unpublished OCP checkout + local plugins |
-| [`guides/cursor-ocp-self-verify.md`](./guides/cursor-ocp-self-verify.md) | Paste-ready agent prompt: **same** Cursor-through-OCP exercises + scoring outcomes on every host (T4a–T4f lifecycle; host-advertised tool names) |
-| [`guides/devin-ocp-self-verify.md`](./guides/devin-ocp-self-verify.md) | Paste-ready agent prompt: **same** Devin-through-OCP exercises + scoring (`DEVIN_PROVIDER_DEBUG`) |
+| [`guides/cursor-ocp-self-verify.md`](./guides/cursor-ocp-self-verify.md) | Cursor self-verify: prefer `./scripts/self-verify-eval.sh --provider cursor` on mimo/kilo/pi/omp/dsh; paste prompt is fallback (incl. OpenCode) |
+| [`guides/devin-ocp-self-verify.md`](./guides/devin-ocp-self-verify.md) | Devin self-verify: prefer `./scripts/self-verify-eval.sh --provider devin` on the same five hosts; paste prompt is fallback |
+| [`../eval/self-verify/cursor/README.md`](../eval/self-verify/cursor/README.md) / [`../eval/self-verify/devin/README.md`](../eval/self-verify/devin/README.md) | On-demand non-interactive host evals with scored verdict |
 | [`guides/omp-tool-shape-self-verify.md`](./guides/omp-tool-shape-self-verify.md) | Narrow omp-only fold smoke (read paging / hashline / glob). No todos — use the shared guide above |
 | [`guides/npm-publish.md`](./guides/npm-publish.md) | Publishing the public `@opencode-compat/*` train (OIDC Trusted Publishing on `v*` tags) |
 
