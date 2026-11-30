@@ -1,0 +1,76 @@
+{
+  "host": "mimo",
+  "provider": "cursor",
+  "capabilities": {
+    "ask": false,
+    "plan": false,
+    "todoList": false,
+    "helper": false,
+    "imageSave": false
+  },
+  "steps": {
+    "t1": {
+      "ok": true,
+      "evidence": "scratch tools ok"
+    },
+    "t2": {
+      "ok": true,
+      "failures": []
+    },
+    "t3": {
+      "skipped": true,
+      "evidence": "no ask capability"
+    },
+    "t4": {
+      "skipped": true,
+      "evidence": "no todo list tool"
+    },
+    "t5": {
+      "skipped": true,
+      "evidence": "no helper"
+    },
+    "t6": {
+      "ok": true,
+      "evidence": "execution only"
+    },
+    "t7": {
+      "skipped": true,
+      "evidence": "optional absences only"
+    },
+    "p1": {
+      "skipped": true,
+      "evidence": "no plan"
+    },
+    "p2": {
+      "skipped": true,
+      "evidence": "no plan review"
+    },
+    "p3": {
+      "ok": true,
+      "evidence": "catalog only"
+    },
+    "h1": {
+      "ok": true,
+      "evidence": "untouched"
+    },
+    "h2": {
+      "ok": true,
+      "evidence": "no config dir"
+    },
+    "h3": {
+      "ok": true,
+      "evidence": "scratch only; no image step"
+    }
+  },
+  "actor": {
+    "ask": [],
+    "plan": []
+  },
+  "imageTargetExists": false,
+  "imageTargetSize": 0,
+  "catalogInspected": true,
+  "followUp": {
+    "delivered": true,
+    "marker": "self-verify: follow-up boundary"
+  }
+}

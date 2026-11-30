@@ -472,6 +472,11 @@ Intermediate usage and speed are estimates; the summed token usage is exact
 after the provider's terminal counters arrive.
 Use `--no-provider-shim` only when you intentionally skip Option B.
 
+On Kilo, the Cursor provider shim keeps exchanged API-key tokens in the
+provider's process cache. The original API key stays in the host credential
+store so a new process can exchange it again. This avoids Kilo's workspace
+disposal during plugin startup. Browser sign-in uses the usual credential path.
+
 ### 4.3 Project dirs / `.opencode`
 
 Kilo scans **`.kilo` / `.kilocode`** in

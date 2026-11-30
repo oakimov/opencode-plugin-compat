@@ -1,0 +1,68 @@
+{
+  "host": "pi",
+  "provider": "devin",
+  "capabilities": {
+    "ask": true,
+    "todoList": true,
+    "helper": true
+  },
+  "cursorBridgeAdvertised": false,
+  "cursorBridgeEmitted": false,
+  "steps": {
+    "t1": {
+      "ok": true,
+      "evidence": "scratch ok"
+    },
+    "t2": {
+      "ok": true,
+      "failures": []
+    },
+    "t3": {
+      "ok": true,
+      "evidence": "ask continue"
+    },
+    "t4": {
+      "ok": true,
+      "calls": 5,
+      "finalOpen": [],
+      "evidence": "lifecycle"
+    },
+    "t5": {
+      "ok": true,
+      "evidence": "helper"
+    },
+    "t6": {
+      "ok": true,
+      "evidence": "no @opencode-compat import required"
+    },
+    "t7": {
+      "ok": true,
+      "evidence": "integrity ok"
+    },
+    "h1": {
+      "ok": true,
+      "evidence": "untouched"
+    },
+    "h2": {
+      "ok": true,
+      "evidence": "no .opencode under scratch"
+    },
+    "h3": {
+      "ok": true,
+      "evidence": "scratch only"
+    }
+  },
+  "actor": {
+    "ask": [
+      {
+        "answer": "continue"
+      }
+    ],
+    "plan": []
+  },
+  "catalogInspected": true,
+  "followUp": {
+    "delivered": true,
+    "marker": "self-verify: follow-up boundary"
+  }
+}

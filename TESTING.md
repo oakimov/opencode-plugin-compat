@@ -284,20 +284,31 @@ can mix local OCP + npm plugin or npm OCP + local plugin.
 
 ---
 
-## 4. Cursor + OCP self-verify prompt
+## 4. Cursor / Devin + OCP self-verify evals
 
-After the host is wired, run a live session that **does real work**, then
-scores itself from the Cursor provider debug log. The paste-ready agent prompt
-and operator setup live here:
+Preferred path: on-demand non-interactive harness for **mimo**, **kilo**,
+**pi**, and **omp**. DSH requires an operator-supplied runner. Separate Cursor
+and Devin suites write their verdict under `OCP_EVAL_HOME`:
 
-**[docs/guides/cursor-ocp-self-verify.md](./docs/guides/cursor-ocp-self-verify.md)**
+```bash
+./scripts/ocp-dev.sh run <host>
+export CURSOR_API_KEY=…   # or DEVIN_API_KEY='…' for Devin
+SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1 \
+OCP_EVAL_HOME=~/.cache/ocp-eval \
+  ./scripts/self-verify-eval.sh --provider cursor --host <host>
+# or: --provider devin --host <host>
+```
 
-That is the interactive proof for Cursor-through-OCP (tools, **full todo
-lifecycle**, catalog affinity, plan/mode, spawn) — **same exercises and scoring
-outcomes on every host**, using each session's advertised tool names (OpenCode
-names when OCP remapped them; otherwise host-native snapshot/spawn equivalents).
-Unit tests in this repo do not replace it.
-The provider's own checklist is
+Docs: [eval/self-verify/cursor/README.md](./eval/self-verify/cursor/README.md),
+[eval/self-verify/devin/README.md](./eval/self-verify/devin/README.md).
+`bun test ./test/self-verify-score.test.ts` covers the scorer, command-line
+entrypoint, and host actors with fixtures and local stubs.
+
+Manual paste fallbacks, including OpenCode, are available for
+[Cursor](./docs/guides/cursor-ocp-self-verify.md) and
+[Devin](./docs/guides/devin-ocp-self-verify.md).
+
+Provider interactive checklist:
 `cursor-opencode-provider/docs/host-compat-acceptance.md`.
 
 ---

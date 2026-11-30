@@ -1,0 +1,25 @@
+{
+  "provider": "devin",
+  "hosts": ["mimo", "kilo", "pi", "omp", "dsh"],
+  "rows": [
+    "L0", "L1", "L2", "L3", "L4",
+    "T1", "T2", "T3",
+    "T4a", "T4b", "T4c", "T4d", "T4e", "T4f",
+    "T5", "T6", "T7",
+    "P1", "P2",
+    "H1", "H2", "H3"
+  ],
+  "requiredForPass": ["L0", "L1", "L2", "L3", "T1", "H3", "P1", "P2"],
+  "requiredWhenPresent": {
+    "todoList": ["T4a", "T4b", "T4c", "T4d", "T4e", "T4f"],
+    "ask": ["T3"],
+    "helper": ["T5"]
+  },
+  "hostCapabilities": {
+    "mimo": { "ask": true, "todoList": true, "helper": true },
+    "kilo": { "ask": true, "todoList": true, "helper": true },
+    "pi": { "ask": true, "todoList": true, "helper": true },
+    "omp": { "ask": true, "todoList": true, "helper": true },
+    "dsh": { "ask": true, "todoList": true, "helper": true }
+  }
+}

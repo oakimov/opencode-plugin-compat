@@ -14,6 +14,7 @@
  */
 
 import { readFileSync } from "node:fs"
+import { instrumentCursorAuthImport, restoreCursorAuthImport } from "./cursor-api-key-auth"
 
 export const RUNTIME_FILENAME = "ocp-lm-runtime.js"
 export const SHIM_META_FILENAME = "ocp-shim-meta.json"
@@ -70,7 +71,7 @@ export function stripProviderShimSource(source: string): string {
   const bindingsPattern = new RegExp(
     `\\n?${escapeRegExp(BINDINGS_START)}[\\s\\S]*?${escapeRegExp(BINDINGS_END)}\\n?`,
   )
-  return source
+  const stock = source
     .replace(headerPattern, "")
     .replace(bindingsPattern, "")
     .replace(
@@ -83,6 +84,7 @@ export function stripProviderShimSource(source: string): string {
           ? `const${whitespace}${declaredName}`
           : match,
     )
+  return restoreCursorAuthImport(stock)
 }
 
 function makeFactoryConstsMutable(
@@ -118,7 +120,11 @@ export function renderProviderShimSource(
 ): string {
   const hostHint = JSON.stringify(meta.hostHint ?? "")
   const stockSource = stripProviderShimSource(source)
-  const instrumentedSource = makeFactoryConstsMutable(stockSource, meta.factories)
+  const withClassicAuth = instrumentCursorAuthImport(stockSource, meta.packageName)
+  const instrumentedSource = makeFactoryConstsMutable(withClassicAuth, meta.factories)
+  const classicAuth = withClassicAuth !== stockSource
+    ? "\nconst CursorPlugin = __ocpWrapCursorApiKeyAuth(__host, __ocpStockCursorPlugin)"
+    : ""
   const factoryEntries = meta.factories
     .map(
       ({ exportName, localName }) =>
@@ -151,7 +157,7 @@ import {
   installSkillsBridge,
   policyForHostId,
   toolRolesForHostId,
-  wrapProviderModule,
+  wrapProviderModule,${classicAuth ? "\n  wrapCursorApiKeyAuth as __ocpWrapCursorApiKeyAuth," : ""}
 } from "./${RUNTIME_FILENAME}"
 
 const __host = detectHostId(process.env, process.argv, process.execPath, ${hostHint})
@@ -159,7 +165,7 @@ installPathBridge(__host, process.env)
 installSkillsBridge(__host)
 const __usage = providerUsageIntegrationForHost(__host, process.env, ${JSON.stringify(meta.packageName ?? "")})
 const __policy = policyForHostId(__host)
-const __roles = toolRolesForHostId(__host)
+const __roles = toolRolesForHostId(__host)${classicAuth}
 ${HEADER_END}`
 
   const bindings = `${BINDINGS_START}

@@ -1,12 +1,29 @@
 # Devin + OCP self-verify prompt
 
+## Harness (preferred)
+
+Non-interactive, background scored eval for OCP hosts **mimo**, **kilo**,
+**pi**, **omp**, and **dsh** (not OpenCode):
+
+```bash
+export SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1
+OCP_EVAL_HOME=~/.cache/ocp-eval \
+  ./scripts/self-verify-eval.sh --provider devin --host <host>
+```
+
+See `eval/self-verify/devin/README.md`. Exit `0`/`1`/`2` =
+`pass`/`fail`/`incomplete`. Live runs are unsandboxed. `dsh` needs an
+operator-supplied runner.
+
+## Manual paste (fallback)
+
 Live check that Devin models work on a stock host through OCP. The usual
 user message is along the lines of `execute tests in
 docs/guides/devin-ocp-self-verify.md`. The agent should follow only the
 **Agent prompt** checklist below (ignore Operator setup while executing).
 
 Same exercises and scoring on every host (`opencode`, `mimo`, `kilo`, `pi`,
-`omp`, `dsh`).
+`omp`, `dsh`). OpenCode is manual-only; the harness matrix excludes it.
 
 This file is **Devin-only**. Do not use Cursor models, `CURSOR_PROVIDER_*`
 env, or the Cursor self-verify guide for this run.

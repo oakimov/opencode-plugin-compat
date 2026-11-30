@@ -8,10 +8,20 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 ### Added
 
+- On-demand host self-verify evals for Cursor and Devin on `mimo`, `kilo`, `pi`, and `omp` (plus `dsh` as an operator-supplied extension point): `./scripts/self-verify-eval.sh` runs non-interactively, embeds the agent checklist in the prompt, requires `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1` for live unsandboxed `--auto` runs, writes private artifacts under `~/.cache/ocp-eval` by default, and always produces `score.json` with verdict `pass|fail|incomplete` (exit `0|1|2`). OpenCode is out of the matrix; see `eval/self-verify/`.
 - Manual Cursor Cloud Agent reviews can use the same Greptile-like `caeliq-reviewer` harness as the Cursor provider: isolated PR checks, structured preview approval, and optional `--token-env` on `post`, `threads`, and `complete-resolutions.py`.
 - `scripts/isolated-check.sh` runs trusted harness contracts (AGENTS.md boundaries and catalog order) against the PR head and its merge base; a failure already on the base is reported as pre-existing instead of failing the check. Re-reviews update the existing summary post and keep current-diff findings as native inline threads. Maintainer setup is documented in `docs/review-harness.md`.
 
 ### Fixed
+
+- Cursor API-key sessions start on Kilo without hanging when an exchanged token would trigger workspace disposal.
+- Host self-verify scoring no longer invents todo/file/safety passes, accepts skipped rows that became required through `requiredWhenPresent`, or scores L3 from the first two Run lines without a follow-up boundary; Devin P1/P2 stay blocked until the advertised catalog is inspected; clone actors keep session ids in memory only; Pi/OMP RPC actors select `--model`, own a process group, and stop it on cancellation.
+- Host self-verify actors start the host (the model flag is no longer dropped), score warm continuity and `systemPromptLen` only on the follow-up Run, pass Devin bridge rows only after a real catalog read, omit scratch paths from reports, fail a tool-less run that emitted a host tool, and check the scratch tree before passing H2 and T7. The ACP fallback receives the run flags. Live runs still need `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1`.
+- Host self-verify JSON runs use the approval flag that host's CLI accepts (MiMo `--dangerously-skip-permissions`, Kilo `--auto`) and stop the host process group when the actor is cancelled. An RPC confirm is a plan review only when the dialog is a plan or mode prompt, and a host exit caused by the actor's own signal no longer passes the schema row. L3 uses only the follow-up Run's own cache diagnosis.
+- Host self-verify no longer fails H2 or T7 because the host created its own startup directory in the scratch project. H2 fails only for a plan-tool artifact, and a warm follow-up Run still has to have `reset=false`.
+- Host self-verify fails T7 and P3 when an emitted tool name was not in the advertised catalog.
+- Host self-verify scores a host tool event as the provider's emitted tool when their call ids match, so MiMo's `actor` execution of an advertised `task` call does not fail T7 or P3. An emitted name that was not advertised still fails.
+- Host self-verify waits for the Pi/OMP follow-up, reports terminal assistant errors as failed turns, retains only scoring fields from provider traces, and ties clone continuity to the resumed session.
 
 - Isolated review checks detect each newly introduced boundary violation, even in files with an inherited violation. Moving an inherited violation to a different line keeps its classification.
 
