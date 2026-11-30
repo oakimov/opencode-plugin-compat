@@ -287,8 +287,8 @@ can mix local OCP + npm plugin or npm OCP + local plugin.
 ## 4. Cursor / Devin + OCP self-verify evals
 
 Preferred path: on-demand non-interactive harness for **mimo**, **kilo**,
-**pi**, **omp**, **dsh** (not OpenCode). Separate Cursor and Devin suites.
-Always ends with a scored verdict under `OCP_EVAL_HOME`:
+**pi**, and **omp**. DSH requires an operator-supplied runner. Separate Cursor
+and Devin suites write their verdict under `OCP_EVAL_HOME`:
 
 ```bash
 ./scripts/ocp-dev.sh run <host>
@@ -301,11 +301,12 @@ OCP_EVAL_HOME=~/.cache/ocp-eval \
 
 Docs: [eval/self-verify/cursor/README.md](./eval/self-verify/cursor/README.md),
 [eval/self-verify/devin/README.md](./eval/self-verify/devin/README.md).
-`bun test ./test/self-verify-score.test.ts` covers the scorer only.
+`bun test ./test/self-verify-score.test.ts` covers the scorer, command-line
+entrypoint, and host actors with fixtures and local stubs.
 
-Manual paste fallbacks (including OpenCode):  
-[docs/guides/cursor-ocp-self-verify.md](./docs/guides/cursor-ocp-self-verify.md),  
-[docs/guides/devin-ocp-self-verify.md](./docs/guides/devin-ocp-self-verify.md).
+Manual paste fallbacks, including OpenCode, are available for
+[Cursor](./docs/guides/cursor-ocp-self-verify.md) and
+[Devin](./docs/guides/devin-ocp-self-verify.md).
 
 Provider interactive checklist:
 `cursor-opencode-provider/docs/host-compat-acceptance.md`.

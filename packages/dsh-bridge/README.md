@@ -33,6 +33,15 @@ Only `package` is required. Optional fields match the Pi-family spec shape
 CredentialRef env name; `apiKey` is accepted as its alias, but only
 `apiKeyEnv` is shown in Settings → Models.
 
+The DSH headless bundle disables the credentials service by default. When a
+headless profile loads this bridge, enable the service in that profile's
+patch so provider routes register and can resolve their credential refs:
+
+```yaml
+- id: credentials
+  disabled: false
+```
+
 | Discovered | From the plugin's own… |
 |---|---|
 | provider id | `auth.provider` (else the package name; de-collided against reserved DSH ids such as `cursor` → `cursor-opencode`) |

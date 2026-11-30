@@ -1,6 +1,4 @@
 --- cursor-provider debug started ---
-debug: enabled file=/tmp/cursor-ocp-self-verify.log
-buildEnv: project_folder=/tmp/workspace
 outbound Run: conversation=conv-1 checkpointLen=0 reset=true systemPromptLen=1200 requestContextReused=false
 turn usage validation: status=ok
 cache diagnosis: continuity=cold coldReason=no-checkpoint session=main

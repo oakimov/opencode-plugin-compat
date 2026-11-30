@@ -13,7 +13,7 @@ OCP_EVAL_HOME=~/.cache/ocp-eval \
 
 See `eval/self-verify/cursor/README.md`. Exit `0`/`1`/`2` =
 `pass`/`fail`/`incomplete`. Live runs are unsandboxed. `dsh` needs an
-operator-supplied runner. `bun test` only covers the scorer fixtures.
+operator-supplied runner. Tests use fixtures and local host stubs.
 
 ## Manual paste (fallback)
 

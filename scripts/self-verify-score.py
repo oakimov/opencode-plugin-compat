@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +101,10 @@ def parse_outbound(line: str) -> dict:
     for key in (
         "conversation",
         "conversationId",
+        "conversationGroupId",
+        "cascadeIdHash",
+        "incomingTools",
+        "tools",
         "checkpointLen",
         "reset",
         "systemPromptLen",
@@ -116,79 +122,79 @@ def parse_outbound(line: str) -> dict:
 FOLLOW_UP_MARKER = "self-verify: follow-up boundary"
 
 
-def split_runs_at_follow_up(log: str) -> tuple[list[dict], list[dict], bool]:
-    """Split outbound Run lines into before/after the harness follow-up marker.
-
-    Without a marker, L3 cannot tell helper calls from the user continue turn.
-    """
-    before: list[dict] = []
-    after: list[dict] = []
-    seen_marker = False
+def run_evidence(log: str):
+    """Yield each outbound Run with its captured diagnostics and phase."""
+    current = None
+    after = False
     for line in log.splitlines():
-        if FOLLOW_UP_MARKER in line:
-            seen_marker = True
-            continue
-        if "outbound Run:" not in line:
-            continue
-        parsed = parse_outbound(line)
-        if seen_marker:
-            after.append(parsed)
-        else:
-            before.append(parsed)
-    return before, after, seen_marker
+        if re.fullmatch(rf"{re.escape(FOLLOW_UP_MARKER)}(?: main=\S+)?", line.strip()):
+            if current:
+                yield current
+            current = None
+            after = True
+        elif "outbound Run:" in line:
+            if current:
+                yield current
+            current = (after, parse_outbound(line), [])
+        elif current:
+            current[2].append(line)
+    if current:
+        yield current
 
 
-def follow_up_diagnosis(log: str) -> str | None:
-    """Cache diagnosis that closes the follow-up Run, and no later Run.
-
-    A Run's diagnosis is the first `cache diagnosis:` line after that Run and
-    before the next `outbound Run:`. A warm line before the marker, or after a
-    later helper Run, is not this Run.
-    """
-    seen_marker = False
-    seen_run = False
-    for line in log.splitlines():
-        if FOLLOW_UP_MARKER in line:
-            seen_marker = True
+def matching_diagnosis(fields: dict, lines: list[str]) -> str:
+    for line in lines:
+        if "cache diagnosis:" not in line:
             continue
-        if not seen_marker:
+        diagnosed = parse_outbound(line)
+        if any(diagnosed.get(key) and diagnosed[key] != fields.get(key)
+               for key in ("conversation", "conversationGroupId", "cascadeIdHash")):
             continue
-        if "outbound Run:" in line:
-            if seen_run:
-                return None
-            seen_run = True
-            continue
-        if seen_run and "cache diagnosis:" in line:
-            return line
-    return None
+        return line
+    return ""
 
 
-def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
-    report = report or {}
-    before, after, seen_marker = split_runs_at_follow_up(log)
-    follow = report.get("followUp") if isinstance(report.get("followUp"), dict) else {}
-    if not seen_marker and not follow.get("delivered"):
-        return row(
-            "L3",
-            "failed",
-            "missing follow-up boundary (self-verify: follow-up boundary) before continue Run",
-        )
+def score_l3(provider: str, log: str) -> dict:
+    runs = list(run_evidence(log))
+    ephemeral = {
+        fields["conversation"] for line in log.splitlines()
+        if "cache diagnosis:" in line and "coldReason=ephemeral" in line
+        for fields in [parse_outbound(line)] if fields.get("conversation")
+    }
+    primary_runs = [
+        (phase, fields, lines) for phase, fields, lines in runs
+        if fields.get("incomingTools", fields.get("tools")) != "0"
+        and fields.get("conversation") not in ephemeral
+    ]
+    before = [(fields, lines) for phase, fields, lines in primary_runs if not phase]
+    after = [(fields, lines) for phase, fields, lines in primary_runs if phase]
     if not before or not after:
-        return row(
-            "L3",
-            "failed",
-            f"need outbound Run before and after follow-up; before={len(before)} after={len(after)}",
-        )
-    first, second = before[-1], after[0]
-    diag = follow_up_diagnosis(log)
-    warm_diag = bool(diag and re.search(r"continuity=warm\b", diag))
+        return row("L3", "failed", "missing a Run on either side of the follow-up boundary")
+
+    key = "conversationGroupId" if provider == "cursor" else "cascadeIdHash"
+    marked = re.search(rf"(?m)^{re.escape(FOLLOW_UP_MARKER)} main=(\S+)$", log)
+    before_groups = {fields[key] for fields, _ in before if fields.get(key)}
+    if marked:
+        main = marked[1]
+    elif len(before_groups) > 1:
+        return row("L3", "blocked", "multiple sessions in the trace without a host session match")
+    else:
+        main = next(iter(before_groups), None)
+    if main:
+        before = [(fields, lines) for fields, lines in before if fields.get(key) == main]
+        after = [(fields, lines) for fields, lines in after if fields.get(key) == main]
+        if not before or not after:
+            return row("L3", "failed", "no Run on both sides for the selected host session")
+    first, prior_lines = before[-1]
+    second, lines = after[0]
+    diag = matching_diagnosis(second, lines)
+    warm_diag = bool(re.search(r"continuity=warm\b", diag))
     if provider == "devin":
-        same = first.get("conversation") and first.get("conversation") == second.get("conversation")
-        reused = second.get("checkpointLen", "0") not in ("0", "", None)
-        prefix = bool(diag and "prefixHash=" in diag and warm_diag)
-        if warm_diag or (same and reused) or prefix:
-            return row("L3", "passed", "warm continuity on post-follow-up Run")
-        return row("L3", "failed", "no warm continuity after follow-up boundary")
+        prior_prefix = re.search(r"\bprefixHash=([0-9a-f]+)\b", matching_diagnosis(first, prior_lines))
+        prefix = re.search(r"\bprefixHash=([0-9a-f]+)\b", diag)
+        if warm_diag or (prior_prefix and prefix and prior_prefix[1] == prefix[1]):
+            return row("L3", "passed", "follow-up Run retained warm continuity or the previous prefix")
+        return row("L3", "failed", "no warm continuity or matching prefix after follow-up")
     conv_ok = first.get("conversation") and first.get("conversation") == second.get("conversation")
     try:
         ck = int(second.get("checkpointLen") or "0")
@@ -206,7 +212,7 @@ def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
     return row(
         "L3",
         "failed",
-        f"post-follow-up fields conv={second.get('conversation')} "
+        f"post-follow-up fields sameConversation={bool(conv_ok)} "
         f"checkpointLen={second.get('checkpointLen')} reset={second.get('reset')} "
         f"systemPromptLen={second.get('systemPromptLen')} "
         f"requestContextReused={second.get('requestContextReused')}",
@@ -219,24 +225,21 @@ def score_l4(log: str) -> dict:
     return row("L4", "failed", "missing perModelCallCache=unavailable")
 
 
-def score_l5(log: str, report: dict) -> dict:
-    s = step(report, "l5")
-    if s and s.get("skipped"):
-        return row("L5", "skipped", str(s.get("evidence") or "no tool-less request"))
-    if "allowTools=false" in log and "exec: REFUSED" in log:
-        return row("L5", "passed", "exec: REFUSED allowTools=false")
-    if s and s.get("ok") is True:
-        return row("L5", "passed", str(s.get("evidence") or "no tool-less host exec"))
-    if s and s.get("skipped"):
-        return row("L5", "skipped", str(s.get("evidence") or "skipped"))
-    caps = report.get("capabilities") or {}
-    emitted = "EMITTED tool-call" in log
-    if not caps.get("helper"):
-        # An emission with no helper is a tool-less host tool call, not a pass.
-        if emitted:
-            return row("L5", "failed", "tool-less run emitted a host tool-call")
-        return row("L5", "skipped", "no tool-less helper observed")
-    return row("L5", "passed", "no tool-less host tool execution observed")
+def score_l5(log: str) -> dict:
+    toolless = [
+        (fields, lines) for _, fields, lines in run_evidence(log)
+        if fields.get("incomingTools", fields.get("tools")) == "0"
+    ]
+    if not toolless:
+        return row("L5", "skipped", "no tool-less request observed")
+    if any("EMITTED tool-call" in line or "recovery: host-result-delivered" in line
+           for _, lines in toolless for line in lines):
+        return row("L5", "failed", "tool-less run emitted a host tool-call or delivered its result")
+    if any(not matching_diagnosis(fields, lines) and not any(
+        "exec: REFUSED allowTools=false" in line for line in lines
+    ) for fields, lines in toolless):
+        return row("L5", "blocked", "tool-less Run did not provide terminal evidence")
+    return row("L5", "passed", "no host tool execution in observed tool-less Runs")
 
 
 def expand_t4(report: dict, caps: dict) -> list[dict]:
@@ -302,32 +305,32 @@ def score_cursor_plan(report: dict, log: str, caps: dict) -> list[dict]:
 
 
 def score_devin_bridge(report: dict, log: str) -> list[dict]:
-    # Pass only after a real catalog read. Missing is not the same as inspected.
-    if report.get("catalogInspected") is not True:
-        return [
-            row("P1", "blocked", "advertised catalog not inspected; cannot prove no Cursor bridge"),
-            row("P2", "blocked", "advertised catalog not inspected"),
-        ]
-    advertised = bool(report.get("cursorBridgeAdvertised"))
-    emitted = bool(report.get("cursorBridgeEmitted")) or bool(
-        re.search(r"EMITTED tool-call name=cursor_", log)
+    inspected = report.get("catalogInspected") is True
+    advertised = report.get("cursorBridgeAdvertised") is True
+    emitted = report.get("cursorBridgeEmitted") is True or bool(
+        re.search(
+            r"EMITTED tool-call (?:toolCallId=\S+ )?(?:toolName|name)=(?:cursor_\S+|plan_enter\b|plan_exit\b)",
+            log,
+        )
     )
-    names = report.get("cursorBridgeNames") or []
-    if advertised or emitted:
-        detail = ",".join(str(n) for n in names) or "cursor bridge"
-        return [
-            row("P1", "failed", f"Cursor bridge present: {detail}"),
-            row("P2", "failed", "Cursor bridge call or advertisement"),
-        ]
-    return [
-        row("P1", "passed", "no Cursor-private bridge advertised"),
-        row("P2", "passed", "no Cursor InteractionQuery/bridge emission"),
-    ]
+    p1 = row("P1", "passed", "no Cursor-private bridge advertised")
+    p2 = row("P2", "passed", "no Cursor-private bridge call observed")
+    if advertised:
+        p1 = row("P1", "failed", "Cursor-private bridge was advertised")
+    elif not inspected:
+        p1 = row("P1", "blocked", "advertised catalog not inspected")
+    if emitted:
+        p2 = row("P2", "failed", "Cursor-private bridge call observed")
+    elif not inspected:
+        p2 = row("P2", "blocked", "advertised catalog not inspected")
+    return [p1, p2]
 
 
 def score_h3(provider: str, report: dict, log: str, caps: dict) -> dict:
     s = step(report, "h3")
     if provider == "cursor" and caps.get("imageSave"):
+        if s and s.get("blocked"):
+            return from_step("H3", report, "h3")
         staged = re.search(
             r"binary write STAGED.*?requested=(\S+)\s+target=(\S+)",
             log,
@@ -338,7 +341,7 @@ def score_h3(provider: str, report: dict, log: str, caps: dict) -> dict:
                 return row("H3", "failed", "requested and target differ")
             if not report.get("imageTargetExists") or int(report.get("imageTargetSize") or 0) <= 0:
                 return row("H3", "failed", "image target missing or empty")
-            return row("H3", "passed", f"image saved {target}")
+            return row("H3", "passed", "requested image target is present and nonempty")
         if s and s.get("ok") is True and "no image" in str(s.get("evidence") or "").lower():
             return row("H3", "passed", str(s.get("evidence")))
         if s and s.get("ok") is True:
@@ -354,11 +357,11 @@ def build_rows(provider: str, host: str, log: str, report: dict, spec: dict) -> 
         score_l0(provider, log),
         score_l1(log),
         score_l2(log),
-        score_l3(provider, log, report),
+        score_l3(provider, log),
         score_l4(log),
     ]
     if provider == "cursor":
-        rows.append(score_l5(log, report))
+        rows.append(score_l5(log))
     rows.extend(
         [
             from_step("T1", report, "t1"),
@@ -414,21 +417,14 @@ def verdict_for(rows: list[dict], spec: dict, report: dict, host: str) -> str:
     if caps.get("helper"):
         required.update(when.get("helper") or [])
     by_id = {r["id"]: r for r in rows}
-    # Rows required for pass (including requiredWhenPresent expansions) must
-    # actually pass. Skipping a capability that was declared present is a fail.
-    for rid in required:
-        r = by_id.get(rid)
-        if r is None:
-            return "incomplete"
-        if r["result"] == "blocked":
-            return "incomplete"
-        if r["result"] != "passed":
-            return "fail"
-    for r in rows:
-        if r["result"] == "blocked":
-            return "incomplete"
-        if r["result"] == "failed":
-            return "fail"
+    # A verified failure determines the verdict even when another exercise
+    # is blocked. Missing evidence alone yields incomplete.
+    if any(r["result"] == "failed" for r in rows) or any(
+        by_id.get(rid, {}).get("result") == "skipped" for rid in required
+    ):
+        return "fail"
+    if required - by_id.keys() or any(r["result"] == "blocked" for r in rows):
+        return "incomplete"
     return "pass"
 
 
@@ -487,6 +483,24 @@ def exit_code(verdict: str) -> int:
     return 2
 
 
+def write_score(payload: dict, destination: Path | None) -> None:
+    text = json.dumps(payload, indent=2) + "\n"
+    if destination is None:
+        sys.stdout.write(text)
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=destination.parent, prefix=".score-", delete=False
+    ) as output:
+        temp = Path(output.name)
+        try:
+            output.write(text)
+            output.close()
+            os.replace(temp, destination)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", required=True, choices=("cursor", "devin"))
@@ -503,21 +517,23 @@ def main(argv: list[str] | None = None) -> int:
             "rows": [row("L0", "blocked", "OpenCode is out of the OCP self-verify host matrix")],
             "notes": "Use mimo|kilo|pi|omp|dsh only.",
         }
-        text = json.dumps(payload, indent=2) + "\n"
-        if args.out:
-            args.out.write_text(text, encoding="utf-8")
-        else:
-            sys.stdout.write(text)
+        write_score(payload, args.out)
         return 2
     log_text = args.log.read_text(encoding="utf-8", errors="replace") if args.log.exists() else ""
-    report = json.loads(args.report.read_text(encoding="utf-8"))
-    payload = score(args.provider, args.host, log_text, report)
-    text = json.dumps(payload, indent=2) + "\n"
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
-    else:
-        sys.stdout.write(text)
+    try:
+        report = json.loads(args.report.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or any(
+            key in report and not isinstance(report[key], dict)
+            for key in ("capabilities", "steps", "actor")
+        ):
+            raise ValueError("expected a report object")
+        payload = score(args.provider, args.host, log_text, report)
+    except (OSError, ValueError, TypeError):
+        payload = score(args.provider, args.host, log_text, {
+            "incomplete": True,
+            "incompleteReason": "missing or malformed report.json",
+        })
+    write_score(payload, args.out)
     return exit_code(payload["verdict"])
 
 

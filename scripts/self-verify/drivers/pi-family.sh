@@ -25,18 +25,17 @@ if ! command -v "$BIN" >/dev/null 2>&1; then
   exit 0
 fi
 
-PROMPT_FILE="$RUN_DIR/prompt.md"
+TRANSIENT="${SELF_VERIFY_TRANSIENT:-$RUN_DIR}"
+PROMPT_FILE="$TRANSIENT/prompt.md"
 self_verify_build_prompt "$PROVIDER" "$PROMPT_FILE"
-WORK="$(mktemp -d "${RUN_DIR}/scratch-XXXXXX")"
+WORK="$(mktemp -d "${TRANSIENT}/scratch-XXXXXX")"
 chmod 0700 "$WORK"
-# Do not delete scratch while the RPC actor may still own children; actor
-# cleanup waits for the process group first. Keep scratch for evidence.
-ACTOR_REPORT="$RUN_DIR/actor.json"
+ACTOR_REPORT="$TRANSIENT/actor.json"
 
 set +e
-bash "$ROOT/scripts/self-verify/actors/rpc-ui.sh" \
+self_verify_run_child bash "$ROOT/scripts/self-verify/actors/rpc-ui.sh" \
   --host "$HOST" --provider "$PROVIDER" --work "$WORK" \
-  --prompt-file "$PROMPT_FILE" --log "$RUN_DIR/debug.log" \
+  --prompt-file "$PROMPT_FILE" --log "$TRANSIENT/debug.log" \
   --out "$ACTOR_REPORT" --bin "$BIN"
 rpc=$?
 set -e
@@ -49,11 +48,16 @@ if [[ "$rpc" -ne 0 ]]; then
   exit 0
 fi
 
-python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" "$WORK" <<'PY'
+python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" <<'PY'
 import json, sys
 from pathlib import Path
-report_path, host, provider, actor_path, _work = sys.argv[1:6]
-actor = json.loads(Path(actor_path).read_text(encoding="utf-8"))
+report_path, host, provider, actor_path = sys.argv[1:5]
+try:
+    actor = json.loads(Path(actor_path).read_text(encoding="utf-8"))
+    if not isinstance(actor, dict):
+        raise ValueError("actor report must be an object")
+except (OSError, ValueError):
+    actor = {"incomplete": True, "incompleteReason": "missing or malformed actor report"}
 payload = {
     "host": host,
     "provider": provider,

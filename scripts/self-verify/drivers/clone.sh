@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mimo / kilo self-verify driver (non-interactive).
 # Prefers headless `run --format json` with that host's approval flag
-# (json-run actor). Falls back to ACP / tmux when configured.
+# (json-run actor). Falls back to an operator-configured ACP runner.
 set -euo pipefail
 
 PROVIDER="" HOST="" RUN_DIR="" ROOT=""
@@ -27,54 +27,64 @@ if ! BIN="$(self_verify_resolve_bin "$HOST")"; then
   exit 0
 fi
 
-PROMPT_FILE="$RUN_DIR/prompt.md"
+TRANSIENT="${SELF_VERIFY_TRANSIENT:-$RUN_DIR}"
+PROMPT_FILE="$TRANSIENT/prompt.md"
 self_verify_build_prompt "$PROVIDER" "$PROMPT_FILE"
-WORK="$(mktemp -d "${RUN_DIR}/scratch-XXXXXX")"
+WORK="$(mktemp -d "${TRANSIENT}/scratch-XXXXXX")"
 chmod 0700 "$WORK"
-ACTOR_REPORT="$RUN_DIR/actor.json"
+ACTOR_REPORT="$TRANSIENT/actor.json"
 : >"$ACTOR_REPORT"
 
 set +e
-bash "$ROOT/scripts/self-verify/actors/json-run.sh" \
+self_verify_run_child bash "$ROOT/scripts/self-verify/actors/json-run.sh" \
   --host "$HOST" --provider "$PROVIDER" --work "$WORK" \
-  --prompt-file "$PROMPT_FILE" --log "$RUN_DIR/debug.log" \
+  --prompt-file "$PROMPT_FILE" --log "$TRANSIENT/debug.log" \
   --out "$ACTOR_REPORT" --bin "$BIN"
 json_code=$?
 set -e
 
-if [[ "$json_code" -ne 0 ]]; then
+if [[ "$json_code" -ne 0 ]] || ! python3 - "$ACTOR_REPORT" <<'PY_ACTOR'
+import json, sys
+from pathlib import Path
+try:
+    report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    report = None
+raise SystemExit(0 if isinstance(report, dict) and not report.get("incomplete") else 1)
+PY_ACTOR
+then
+  : >"$ACTOR_REPORT"
+  rm -f -- "$TRANSIENT"/debug.log.[0-9]*
+  : >"$TRANSIENT/debug.log"
+  WORK="$(mktemp -d "${TRANSIENT}/scratch-XXXXXX")"
   set +e
-  bash "$ROOT/scripts/self-verify/actors/acp.sh" \
+  self_verify_run_child bash "$ROOT/scripts/self-verify/actors/acp.sh" \
     --host "$HOST" --provider "$PROVIDER" --work "$WORK" \
-    --prompt-file "$PROMPT_FILE" --log "$RUN_DIR/debug.log" \
+    --prompt-file "$PROMPT_FILE" --log "$TRANSIENT/debug.log" \
     --out "$ACTOR_REPORT" --bin "$BIN"
   acp=$?
+  [[ -s "$ACTOR_REPORT" ]] || acp=1
   set -e
   if [[ "$acp" -ne 0 ]]; then
-    set +e
-    bash "$ROOT/scripts/self-verify/actors/tmux-script.sh" \
-      --host "$HOST" --provider "$PROVIDER" --work "$WORK" \
-      --prompt-file "$PROMPT_FILE" --log "$RUN_DIR/debug.log" \
-      --out "$ACTOR_REPORT" --bin "$BIN"
-    tmux_code=$?
-    set -e
-    if [[ "$tmux_code" -ne 0 ]]; then
-      self_verify_write_incomplete \
-        "$RUN_DIR/report.json" \
-        "clone driver: json-run/ACP/tmux unavailable for $HOST" \
-        "$HOST" "$PROVIDER"
-      exit 0
-    fi
+    self_verify_write_incomplete \
+      "$RUN_DIR/report.json" \
+      "clone driver: JSON lane failed and no usable ACP report for $HOST" \
+      "$HOST" \
+      "$PROVIDER"
+    exit 0
   fi
 fi
 
-python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" "$WORK" <<'PY'
+python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" <<'PY'
 import json, sys
 from pathlib import Path
-report_path, host, provider, actor_path, _work = sys.argv[1:6]
-actor = {}
-if Path(actor_path).is_file() and Path(actor_path).stat().st_size:
+report_path, host, provider, actor_path = sys.argv[1:5]
+try:
     actor = json.loads(Path(actor_path).read_text(encoding="utf-8"))
+    if not isinstance(actor, dict):
+        raise ValueError("actor report must be an object")
+except (OSError, ValueError):
+    actor = {"incomplete": True, "incompleteReason": "missing or malformed actor report"}
 # Do not persist the scratch directory. It is a private local path.
 payload = {
     "host": host,

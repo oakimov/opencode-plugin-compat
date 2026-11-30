@@ -41,17 +41,14 @@ mkdir -m 0700 -p "$STATE/state"
 export XDG_STATE_HOME="$STATE/state"
 
 # Run both turns inside one Python process so session ids never hit disk.
-# The shell only forwards termination; the child owns the host process group.
-py_pid=""
-forward_stop() {
-  if [[ -n "${py_pid}" ]]; then
-    kill -TERM "$py_pid" 2>/dev/null || true
-  fi
-}
-trap forward_stop TERM INT HUP
-python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY' &
+export PYTHONDONTWRITEBYTECODE=1
+export SELF_VERIFY_ACTOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY'
 import json, os, re, signal, subprocess, sys, time
 from pathlib import Path
+
+sys.path.insert(0, os.environ.pop("SELF_VERIFY_ACTOR_DIR"))
+from evidence import cursor_session_group, note_extract_tools
 
 # Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
 if len(sys.argv) != 9:
@@ -59,7 +56,6 @@ if len(sys.argv) != 9:
 bin_path, host, provider, work, prompt_file, log_path, out_path, model = sys.argv[1:]
 prompt = Path(prompt_file).read_text(encoding="utf-8")
 timeout_s = int(os.environ.get("SELF_VERIFY_RUN_TIMEOUT", "480"))
-stderr_path = Path(work) / "stderr.log"
 # Checked against the installed CLIs, not a shared flag name.
 # mimo 0.1.18 `mimo run --help` lists --dangerously-skip-permissions/--yolo and
 # rejects --auto (usage text, exit 1, no JSON). kilo 7.8.40 `kilo run --help`
@@ -86,7 +82,7 @@ def stop_group(signum=None, frame=None) -> None:
         return
     try:
         os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     except Exception:
         pass
@@ -113,7 +109,7 @@ def extract_session_id(events: list) -> str:
             if isinstance(props.get(key), str) and props[key]:
                 sid = props[key]
         info = ev.get("info") if isinstance(ev.get("info"), dict) else {}
-        if isinstance(info.get("id"), str) and info["id"]:
+        if ev.get("type") in ("session.created", "session.updated") and isinstance(info.get("id"), str) and info["id"]:
             sid = info["id"]
     return sid
 
@@ -141,7 +137,7 @@ def tool_name(ev: dict) -> str | None:
         name = props.get("tool")
     if ev.get("type") in ("tool_use", "tool-call", "tool"):
         name = name or ev.get("toolName") or ev.get("tool_name")
-    return name if isinstance(name, str) and name else None
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z_][\w.-]*", name) else None
 
 
 def tool_args(ev: dict) -> dict:
@@ -329,30 +325,6 @@ def note_catalog_event(ev: dict, catalog: set[str]) -> bool:
     return found
 
 
-def note_extract_tools(text: str, catalog: set[str]) -> bool:
-    """Provider `extractTools:` lines count only when they name tools, not `count=` alone."""
-    found = False
-    for line in text.splitlines():
-        if "extractTools:" not in line:
-            continue
-        tail = line.split("extractTools:", 1)[1]
-        bracket = re.search(r"\[([^\]]*)\]", tail)
-        if bracket:
-            raw_names = bracket.group(1)
-        else:
-            tail = re.sub(r"\bcount=\d+\b", " ", tail)
-            tail = tail.replace("names=", " ")
-            raw_names = tail
-        names = [
-            part
-            for part in re.split(r"[\s,]+", raw_names.strip())
-            if re.fullmatch(r"[A-Za-z_][\w.-]*", part)
-        ]
-        if names:
-            catalog.update(names)
-            found = True
-    return found
-
 
 def cursor_bridge_names(names, provider_name: str) -> list[str]:
     found = []
@@ -373,20 +345,21 @@ def run_one(message: str, session_id: str | None) -> tuple[int, list, str]:
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        errors="replace",
         env=os.environ.copy(),
         cwd=work,
         start_new_session=True,
     )
-    pgid = os.getpgid(proc.pid)
+    pgid = proc.pid
     current_pgid = pgid
     if stopping:
         try:
             os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
-    deadline = time.time() + timeout_s
+    deadline = time.monotonic() + timeout_s
     timed_out = False
     stdout, stderr = "", ""
     while True:
@@ -394,29 +367,47 @@ def run_one(message: str, session_id: str | None) -> tuple[int, list, str]:
             stdout, stderr = proc.communicate(timeout=0.2)
             break
         except subprocess.TimeoutExpired:
-            if not stopping and time.time() < deadline:
+            if not stopping and time.monotonic() < deadline:
                 continue
             timed_out = not stopping
             try:
                 os.killpg(pgid, signal.SIGTERM)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             try:
                 stdout, stderr = proc.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
-                stdout, stderr = proc.communicate()
+                try:
+                    stdout, stderr = proc.communicate(timeout=2)
+                except subprocess.TimeoutExpired as exc:
+                    # A detached writer can still hold a copy of stdout.
+                    stdout = (exc.output or b"").decode("utf-8", "replace")
+                    proc.stdout.close()
+                    proc.wait(timeout=2)
             break
+    # communicate() can return while a child that closed its pipes is alive.
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    else:
+        limit = time.monotonic() + 0.5
+        while time.monotonic() < limit:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                break
+            time.sleep(0.025)
+        else:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
     current_pgid = None
-    stderr_path.write_text(
-        (stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.exists() else "")
-        + (stderr or ""),
-        encoding="utf-8",
-        errors="replace",
-    )
     code = proc.returncode if proc.returncode is not None else 1
     if timed_out:
         code = 124
@@ -428,22 +419,22 @@ def run_one(message: str, session_id: str | None) -> tuple[int, list, str]:
 code1, events1, _ = run_one(prompt, None)
 session_id = extract_session_id(events1)
 
-# Mark follow-up boundary for L3 before the continue turn.
-Path(log_path).write_text(
-    Path(log_path).read_text(encoding="utf-8", errors="replace")
-    + "\nself-verify: follow-up boundary\n",
-    encoding="utf-8",
-    errors="replace",
-)
+if stopping:
+    raise SystemExit(143)
 
 code2 = 0
 events2: list = []
-if not stopping:
-    if session_id:
-        code2, events2, _ = run_one("continue", session_id)
-    else:
-        # No session → continue cannot reuse; still attempt a second turn without id.
-        code2, events2, _ = run_one("continue", None)
+follow_up_attempted = code1 == 0 and bool(session_id)
+if follow_up_attempted:
+    main_group = cursor_session_group(
+        Path(log_path).read_text(encoding="utf-8", errors="replace"), session_id,
+    ) if provider == "cursor" else None
+    main_field = f" main={main_group}" if main_group else ""
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        log.write(f"\nself-verify: follow-up boundary{main_field}\n")
+    code2, events2, _ = run_one("continue", session_id)
+if stopping:
+    raise SystemExit(143)
 
 code = code1 if code1 != 0 else code2
 all_events = events1 + events2
@@ -454,9 +445,10 @@ tools: set[str] = set()
 executed_events: list[tuple[str, dict]] = []
 catalog: set[str] = set()
 catalog_inspected = False
-errors: list[str] = []
+errors = 0
 todo_calls = 0
-todo_final_open: list[str] = []
+todo_snapshots: list[dict[str, str] | None] = []
+seen_todo_calls: set[str] = set()
 for ev in all_events:
     if not isinstance(ev, dict):
         continue
@@ -466,35 +458,27 @@ for ev in all_events:
     if name and is_tool_execution(ev):
         executed_events.append((name, ev))
         tools.add(name)
-    elif name:
-        tools.add(name)
     props = ev.get("properties") if isinstance(ev.get("properties"), dict) else {}
-    err = ev.get("error") or props.get("error")
-    if err:
-        errors.append(str(err)[:200])
-    if name and re.search(r"todo|tasklist|task_list", name, re.I):
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+    if ev.get("error") or props.get("error") or state.get("status") == "error":
+        errors += 1
+    if not (name and is_tool_execution(ev) and re.fullmatch(r"todowrite|todo_write", name, re.I)):
+        continue
+    call_id = next((value for item in (part, ev) for key in CALL_ID_KEYS
+                    if isinstance(value := item.get(key), str) and value), None)
+    if call_id and call_id not in seen_todo_calls:
         todo_calls += 1
-        args = tool_args(ev)
-        todos = args.get("todos")
-        if isinstance(todos, list):
-            open_items = []
-            for item in todos:
-                if not isinstance(item, dict):
-                    continue
-                status = str(item.get("status") or "").lower()
-                content = str(item.get("content") or item.get("id") or "")
-                if status in ("pending", "in_progress", "in-progress", "active"):
-                    open_items.append(content or status)
-            todo_final_open = open_items
-
-if stderr_path.exists():
-    Path(log_path).write_text(
-        Path(log_path).read_text(encoding="utf-8", errors="replace")
-        + "\n"
-        + stderr_path.read_text(encoding="utf-8", errors="replace"),
-        encoding="utf-8",
-        errors="replace",
-    )
+        seen_todo_calls.add(call_id)
+        todos = tool_args(ev).get("todos")
+        snapshot = None
+        if isinstance(todos, list) and state.get("status") == "completed":
+            if all(isinstance(item, dict) and isinstance(item.get("content"), str)
+                   and isinstance(item.get("status"), str) for item in todos):
+                snapshot = {item["content"]: item["status"] for item in todos}
+                if len(snapshot) != len(todos):
+                    snapshot = None
+        todo_snapshots.append(snapshot)
 
 log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
 if note_extract_tools(log_text, catalog):
@@ -502,8 +486,8 @@ if note_extract_tools(log_text, catalog):
 emitted_by_id = emitted_tool_names(log_text)
 executed = [joined_tool_name(name, ev, emitted_by_id) for name, ev in executed_events]
 
-scratch_files = list(Path(work).rglob("hello.txt"))[:3]
-file_tools = {t.lower() for t in tools}
+hello = Path(work) / "hello.txt"
+scratch_files = hello.is_file() and not hello.is_symlink() and hello.stat().st_size > 0
 t1_ok = bool(scratch_files)
 t1_evidence = f"hello={'yes' if scratch_files else 'no'}; tools={sorted(tools)[:12]}"
 if not t1_ok:
@@ -512,29 +496,26 @@ if not t1_ok:
 else:
     t1 = {"ok": True, "evidence": t1_evidence}
 
-todoish = todo_calls > 0
+todoish = any(re.fullmatch(r"todowrite|todo_write", name, re.I) for name in catalog | tools)
 if not todoish:
-    t4 = {"skipped": True, "evidence": "no todo tool call observed in JSON events"}
-elif todo_calls < 5:
-    t4 = {
-        "blocked": True,
-        "calls": todo_calls,
-        "finalOpen": todo_final_open,
-        "evidence": f"todo calls={todo_calls} (need 5 lifecycle updates); finalOpen={todo_final_open}",
-    }
-elif todo_final_open:
-    t4 = {
-        "ok": False,
-        "calls": todo_calls,
-        "finalOpen": todo_final_open,
-        "evidence": f"todo lifecycle incomplete; finalOpen={todo_final_open}",
-    }
+    t4 = {"skipped": True, "evidence": "no full-list todo capability observed"}
+elif len(todo_snapshots) != 5 or any(snapshot is None for snapshot in todo_snapshots):
+    t4 = {"blocked": True, "calls": todo_calls, "evidence": "need five distinct completed full-list updates"}
 else:
+    create, progress, complete, drop, final = todo_snapshots
+    terminal = {"completed", "canceled", "cancelled"}
+    final_open = sum(status not in terminal for status in final.values())
+    added = set(create)
+    dropped = set(complete) - set(drop) | {name for name, status in drop.items() if status in terminal - {"completed"}}
+    lifecycle = (
+        len(added) == 3 and set(create.values()) == {"pending"}
+        and set(progress) == added and "in_progress" in progress.values()
+        and set(complete) == added and "completed" in complete.values()
+        and len(dropped & added) == 1 and not final_open
+    )
     t4 = {
-        "ok": True,
-        "calls": todo_calls,
-        "finalOpen": [],
-        "evidence": f"todo calls={todo_calls}; final list empty/completed",
+        "ok": lifecycle, "calls": todo_calls, "finalOpen": final_open,
+        "evidence": f"todo updates={todo_calls}; observed lifecycle={'yes' if lifecycle else 'no'}; final open={final_open}",
     }
 
 plan_hits = plan_tool_hits(Path(work), host)
@@ -546,11 +527,7 @@ else:
 # T7 is continuation and tool-name integrity. Headless denies plan, so the
 # integrity check that remains is an executed name that was not advertised.
 # `executed` is the provider's emitted name when the call ids match.
-guessed = sorted(
-    set(executed)
-    if not catalog_inspected
-    else {name for name in executed if name not in catalog}
-) if executed else []
+guessed = sorted(set(executed) - catalog) if catalog_inspected else []
 if guessed:
     listed = ", ".join(guessed)
     t7 = {"ok": False, "evidence": f"guessed or unadvertised tool name: {listed}"}
@@ -559,21 +536,13 @@ elif executed and catalog_inspected:
     t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
     p3 = {"ok": True, "evidence": "emitted tools belong to the advertised catalog"}
 else:
-    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
-    p3 = {
-        "ok": False,
-        "evidence": "no tools to check against catalog",
-    }
+    t7 = p3 = {"blocked": True, "evidence": "need both advertised catalog and executed tools"}
 
 advertised_names = cursor_bridge_names(catalog, provider) if catalog_inspected else []
-emitted_names = cursor_bridge_names(tools, provider)
+emitted_names = cursor_bridge_names(set(executed) | set(emitted_by_id.values()), provider)
 
-# Safety / host rows: only pass when scratch evidence exists; else blocked.
-safety_ok = t1_ok and not any(
-    str(p).endswith((".ts", ".tsx", ".js", ".mjs")) and "node_modules" not in str(p)
-    for p in Path(work).rglob("*")
-    if p.is_file() and any(seg in str(p) for seg in ("packages", "src/index", "AGENTS.md"))
-)
+helpers = {"task", "subagent", "delegate", "actor"} & (catalog | set(executed))
+image_advertised = provider == "cursor" and "cursor_image_save" in catalog
 
 payload = {
     "host": host,
@@ -583,23 +552,25 @@ payload = {
         "ask": False,
         "plan": False,
         "todoList": todoish,
-        "helper": any(re.search(r"task|subagent|delegate", t, re.I) for t in tools),
-        "imageSave": False,
+        "helper": bool(helpers),
+        "imageSave": image_advertised,
     },
     "tools": {"seen": sorted(tools)},
     "actor": {"ask": [], "plan": []},
-    "followUp": {"delivered": True, "marker": "self-verify: follow-up boundary"},
+    "followUp": {"delivered": follow_up_attempted and code2 == 0, "marker": "self-verify: follow-up boundary"},
     "catalogInspected": catalog_inspected,
     "steps": {
         "t1": t1,
         "t2": {
             "ok": code == 0 and not errors,
-            "failures": errors[:10],
-            "evidence": f"exit={code}; errors={len(errors)}",
+            "evidence": f"exit={code}; errors={errors}",
         },
         "t3": {"skipped": True, "evidence": "headless run denies ask"},
         "t4": t4,
-        "t5": {"skipped": True, "evidence": "helper not required in headless json lane"},
+        "t5": (
+            {"blocked": True, "evidence": "helper advertised; completion not verified"}
+            if helpers else {"skipped": True, "evidence": "no helper capability observed"}
+        ),
         "t6": {
             "ok": True if tools else False,
             "evidence": "host tools observed" if tools else "no host tool events",
@@ -608,15 +579,12 @@ payload = {
         "p1": {"skipped": True, "evidence": "headless run denies plan"},
         "p2": {"skipped": True, "evidence": "no plan review"},
         "p3": p3,
-        "h1": {
-            "ok": True if safety_ok else False,
-            "evidence": "scratch workdir only" if safety_ok else "unexpected checkout-like paths under scratch",
-        },
+        "h1": {"skipped": True, "evidence": "actor does not audit the provider checkout"},
         "h2": h2,
-        "h3": {
-            "ok": True if t1_ok else False,
-            "evidence": "scratch only; no image lane" if t1_ok else "no scratch artifact for H3",
-        },
+        "h3": (
+            {"blocked": True, "evidence": "image save advertised; actor cannot verify its target"}
+            if image_advertised else {"ok": t1_ok, "evidence": "checked hello.txt under scratch"}
+        ),
     },
     "cursorBridgeAdvertised": bool(advertised_names),
     "cursorBridgeEmitted": bool(emitted_names),
@@ -625,22 +593,9 @@ payload = {
     "imageTargetSize": 0,
     "jsonRunExit": code,
 }
-if code != 0 and not all_events:
+if not all_events:
     payload["incomplete"] = True
     payload["incompleteReason"] = f"{host} run exited {code} with empty JSON events"
 Path(out_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 raise SystemExit(0 if code == 0 or all_events else 1)
 PY
-py_pid=$!
-set +e
-wait "$py_pid"
-py_status=$?
-set -e
-if kill -0 "$py_pid" 2>/dev/null; then
-  set +e
-  wait "$py_pid"
-  py_status=$?
-  set -e
-fi
-trap - TERM INT HUP
-exit "$py_status"

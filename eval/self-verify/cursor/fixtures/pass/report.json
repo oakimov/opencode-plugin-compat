@@ -2,7 +2,6 @@
   "host": "omp",
   "provider": "cursor",
   "model": "cursor/composer-2",
-  "scratch": "/tmp/ocp-cursor-self-verify-fixture",
   "capabilities": {
     "ask": true,
     "plan": true,

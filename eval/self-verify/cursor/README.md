@@ -32,8 +32,13 @@ Score a recorded run without calling a host:
 ./scripts/self-verify-eval.sh --provider cursor --host omp --score-only <run-dir>
 ```
 
-`bun test ./test/self-verify-score.test.ts` exercises the scorer and CLI
-gates with fixtures only. It does not start a host or spend Cursor quota.
+The retained `debug.log` contains scoring markers. Raw provider traces and
+scratch files are temporary and removed after the actor stops. MiMo and Kilo
+can use an operator-supplied `SELF_VERIFY_ACP_BIN` when the JSON lane fails.
+The built-in actors report unverified exercises as blocked. Use the manual
+guide for checkout auditing and interactive acceptance.
+
+Tests use fixtures and local host stubs without spending provider quota.
 
 Manual paste fallback: `docs/guides/cursor-ocp-self-verify.md`.
 The harness prompt embeds `checklist.md` so the model does not need the

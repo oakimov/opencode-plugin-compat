@@ -20,6 +20,14 @@ OCP_EVAL_HOME=~/.cache/ocp-eval \
 **dsh** needs an operator-supplied runner (`SELF_VERIFY_DSH_HEADLESS` or
 Playwright bin); there is no bundled DSH auto-actor.
 
-`bun test` covers scoring fixtures only. Manual paste fallback:
+The retained `debug.log` contains scoring markers. Raw provider traces and
+scratch files are temporary and removed after the actor stops. MiMo and Kilo
+can use an operator-supplied `SELF_VERIFY_ACP_BIN` when the JSON lane fails.
+The built-in actors report unverified exercises as blocked. Use the manual
+guide for checkout auditing and interactive acceptance.
+
+Tests use fixtures and local host stubs without spending provider quota.
+
+Manual paste fallback:
 `docs/guides/devin-ocp-self-verify.md`. The harness embeds `checklist.md`
 with the submitted prompt.

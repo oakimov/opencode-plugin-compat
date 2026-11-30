@@ -88,11 +88,10 @@ self_verify_eval_home() {
     self_verify_die "OCP_EVAL_HOME must not be a symlink: $home"
   fi
   mkdir -m 0700 -p "$home" || self_verify_die "cannot create OCP_EVAL_HOME=$home"
-  chmod 0700 "$home" 2>/dev/null || true
-  if [[ ! -d "$home" || -L "$home" ]]; then
+  if [[ ! -d "$home" || -L "$home" || ! -O "$home" ]] || ! chmod 0700 "$home"; then
     self_verify_die "OCP_EVAL_HOME is not a private directory: $home"
   fi
-  printf '%s\n' "$home"
+  (cd "$home" && pwd -P)
 }
 
 # Exclusive run directory under the private home (unpredictable suffix).
@@ -172,4 +171,34 @@ self_verify_score_run() {
     --log "$run_dir/debug.log" \
     --report "$run_dir/report.json" \
     --out "$run_dir/score.json"
+}
+
+
+# Forward cancellation across each shell layer, then wait for the actor to reap
+# its host. A cancelled driver must never fall back to a different actor.
+self_verify_run_child() {
+  local child="" stopped="" status
+  trap 'stopped=TERM; if [[ -n "$child" ]]; then kill -TERM "$child" 2>/dev/null || true; fi' TERM INT HUP
+  "$@" &
+  child=$!
+  if [[ -n "$stopped" ]]; then kill -TERM "$child" 2>/dev/null || true; fi
+  if wait "$child"; then status=0; else status=$?; fi
+  while [[ -n "$stopped" ]] && kill -0 "$child" 2>/dev/null; do
+    wait "$child" || true
+  done
+  trap - TERM INT HUP
+  if [[ -n "$stopped" ]]; then exit 143; fi
+  return "$status"
+}
+
+self_verify_print_verdict() {
+  local verdict
+  case "$2" in
+    0) verdict=pass ;;
+    1) verdict=fail ;;
+    2) verdict=incomplete ;;
+    *) return "$2" ;;
+  esac
+  [[ -f "$1/score.json" ]] || return 2
+  printf 'SELF_VERIFY_VERDICT=%s\n' "$verdict"
 }

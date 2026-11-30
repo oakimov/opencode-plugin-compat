@@ -105,9 +105,16 @@ publishes. Details: [eval/review/README.md](../eval/review/README.md).
 `eval/self-verify/{cursor,devin}/` are **on-demand live host evals** for OCP
 hosts `mimo`, `kilo`, `pi`, `omp`, and `dsh` only (OpenCode is excluded). They
 are non-interactive and backgroundable: auto-actors answer ask/plan gates, and
-every run ends with `score.json` (`verdict: pass|fail|incomplete`) and exit
-`0|1|2`. Not part of `isolated-check` or default CI. Fixture tests cover the
-scorer only (`test/self-verify-score.test.ts`).
+completed invocations write `score.json` (`verdict: pass|fail|incomplete`)
+and exit `0|1|2`. The test suite exercises scoring and actor orchestration
+with fixtures and stubs. Live provider calls run only on demand.
+
+The retained `debug.log` contains scoring markers and per-run aliases.
+The runner removes the temporary raw trace and scratch directory after the
+actor exits. Catchable cancellation stops the actor before this cleanup.
+Built-in actors leave exercises blocked when they cannot verify the result.
+Use the manual guides to audit provider checkout writes and complete any
+blocked interactive checks.
 
 ```bash
 export SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1   # live runs: host --auto, unsandboxed
@@ -117,8 +124,10 @@ python3 scripts/self-verify-score.py --provider … --host … \
   --log <run>/debug.log --report <run>/report.json --out <run>/score.json
 ```
 
-`dsh` is an extension point until `SELF_VERIFY_DSH_HEADLESS` or a Playwright
-runner is supplied. Details:
+DSH requires `SELF_VERIFY_DSH_HEADLESS` or a Playwright runner. Both receive
+`--bin`, `--provider`, `--work`, `--prompt-file`, `--log`, and `--out`.
+The runner writes an actor report to `--out` and owns the host processes it
+starts through exit and cancellation. Details:
 [eval/self-verify/cursor/README.md](../eval/self-verify/cursor/README.md),
 [eval/self-verify/devin/README.md](../eval/self-verify/devin/README.md).
 

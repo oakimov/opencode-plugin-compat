@@ -1180,6 +1180,62 @@ export const VERSION = "1.0.0"
     expect(src).toContain("}, __policy, __roles, __usage)")
   })
 
+  test("Kilo Cursor shim declines derived key writes and preserves the rest of the plugin client", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises")
+    const { tmpdir } = await import("node:os")
+    const { join } = await import("node:path")
+    const { pathToFileURL } = await import("node:url")
+    const root = await mkdtemp(join(tmpdir(), "ocp-kilo-auth-"))
+    const stock = `import { CursorPlugin } from "./plugin.js"
+export function createCursor() { return { languageModel() {} } }
+export { CursorPlugin }
+export default CursorPlugin
+`
+    try {
+      const source = renderProviderShimSource({
+        entry: "./index.mjs",
+        factories: [{ exportName: "createCursor", localName: "createCursor", declaration: "function" }],
+        packageName: "cursor-opencode-provider",
+        hostHint: "kilo",
+        strategy: "instrumented-entry",
+      }, stock)
+      expect(stripProviderShimSource(source)).toBe(stock)
+      await Bun.write(join(root, "package.json"), '{"type":"module"}')
+      await Bun.write(join(root, "plugin.js"), "export function CursorPlugin(input, options) { return { input, options } }")
+      await Bun.write(join(root, "ocp-lm-runtime.js"), providerShimRuntimeSource())
+      await Bun.write(join(root, "index.mjs"), source)
+      const mod = await import(pathToFileURL(join(root, "index.mjs")).href)
+      expect(mod.default).toBe(mod.CursorPlugin)
+      const persisted: unknown[] = []
+      const auth = {
+        async set(request: unknown) {
+          expect(this).toBe(auth)
+          persisted.push(request)
+          return { data: true }
+        },
+      }
+      const opts = { demo: true }
+      const native = { client: { get auth() { return auth }, session: { get: () => "session" } } }
+      const { input, options } = await mod.default(native, opts)
+      expect(options).toBe(opts)
+      expect(input.client.session.get()).toBe("session")
+      const cursor = { path: { id: "cursor" }, body: { type: "api", key: "header.payload.signature", metadata: { apiKey: "crsr_fake" } } }
+      await expect(input.client.auth.set(cursor)).rejects.toThrow("derived Cursor API token")
+      const oauth = { path: { id: "cursor" }, body: { type: "oauth", access: "new-browser-token" } }
+      const otherProvider = { ...cursor, path: { id: "other" } }
+      const raw = { ...cursor, body: { ...cursor.body, key: "crsr_fake" } }
+      for (const write of [oauth, otherProvider, raw]) {
+        expect(await input.client.auth.set(write)).toEqual({ data: true })
+      }
+      expect(persisted).toEqual([oauth, otherProvider, raw])
+      expect(native.client.auth.set).toBe(auth.set)
+      const runtime = await import(pathToFileURL(join(root, "ocp-lm-runtime.js")).href)
+      expect(runtime.wrapCursorApiKeyAuth("mimo", mod.default)).toBe(mod.default)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("setupProviderShims writes in-place entry beside stock create* package", async () => {
     const { mkdtemp, rm, readFile, mkdir } = await import("node:fs/promises")
     const { tmpdir } = await import("node:os")

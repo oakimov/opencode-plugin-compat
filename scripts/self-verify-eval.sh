@@ -51,8 +51,6 @@ done
 self_verify_require_provider "$PROVIDER"
 self_verify_require_host "$HOST"
 
-HOME_ROOT="$(self_verify_eval_home)"
-
 if [[ -n "$SCORE_ONLY" ]]; then
   [[ -d "$SCORE_ONLY" ]] || self_verify_die "score-only dir missing: $SCORE_ONLY"
   [[ -f "$SCORE_ONLY/debug.log" ]] || self_verify_die "missing $SCORE_ONLY/debug.log"
@@ -61,10 +59,11 @@ if [[ -n "$SCORE_ONLY" ]]; then
   self_verify_score_run "$PROVIDER" "$HOST" "$SCORE_ONLY"
   code=$?
   set -e
-  echo "SELF_VERIFY_VERDICT=$(python3 -c "import json;print(json.load(open('$SCORE_ONLY/score.json'))['verdict'])")"
+  self_verify_print_verdict "$SCORE_ONLY" "$code"
   exit "$code"
 fi
 
+HOME_ROOT="$(self_verify_eval_home)"
 RUN_DIR="$(self_verify_make_run_dir "$HOME_ROOT")"
 echo "SELF_VERIFY_RUN=$RUN_DIR"
 
@@ -102,16 +101,25 @@ FAMILY="$(self_verify_family "$HOST")"
 DRIVER="$ROOT/scripts/self-verify/drivers/${FAMILY}.sh"
 [[ -x "$DRIVER" || -f "$DRIVER" ]] || self_verify_die "missing driver $DRIVER"
 
-self_verify_debug_env "$PROVIDER" "$RUN_DIR/debug.log"
+SELF_VERIFY_TRANSIENT="$(mktemp -d "${RUN_DIR}/.work-XXXXXX")"
+export SELF_VERIFY_TRANSIENT
+trap 'rm -rf -- "$SELF_VERIFY_TRANSIENT"' EXIT
+(umask 0077; : >"$SELF_VERIFY_TRANSIENT/debug.log")
+self_verify_debug_env "$PROVIDER" "$SELF_VERIFY_TRANSIENT/debug.log"
 
 set +e
-bash "$DRIVER" \
+self_verify_run_child bash "$DRIVER" \
   --provider "$PROVIDER" \
   --host "$HOST" \
   --run-dir "$RUN_DIR" \
   --root "$ROOT"
 driver_code=$?
 set -e
+
+python3 "$ROOT/scripts/self-verify/retain-evidence.py" \
+  "$SELF_VERIFY_TRANSIENT/debug.log" "$RUN_DIR/debug.log"
+rm -rf -- "$SELF_VERIFY_TRANSIENT"
+trap - EXIT
 
 if [[ ! -f "$RUN_DIR/report.json" ]]; then
   self_verify_write_incomplete \
@@ -126,7 +134,6 @@ self_verify_score_run "$PROVIDER" "$HOST" "$RUN_DIR"
 code=$?
 set -e
 
-verdict="$(python3 -c "import json;print(json.load(open('$RUN_DIR/score.json'))['verdict'])")"
-echo "SELF_VERIFY_VERDICT=$verdict"
+self_verify_print_verdict "$RUN_DIR" "$code"
 echo "SELF_VERIFY_SCORE=$RUN_DIR/score.json"
 exit "$code"

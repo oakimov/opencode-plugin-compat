@@ -9,14 +9,17 @@
 # bundled automation).
 set -euo pipefail
 
-OUT="" BIN="" PROVIDER="" WORK=""
+OUT="" BIN="" PROVIDER="" WORK="" PROMPT_FILE="" LOG=""
+ARGS=("$@")
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --bin) BIN="$2"; shift 2 ;;
     --provider) PROVIDER="$2"; shift 2 ;;
     --work) WORK="$2"; shift 2 ;;
-    --host|--prompt-file|--log) shift 2 ;;
+    --prompt-file) PROMPT_FILE="$2"; shift 2 ;;
+    --log) LOG="$2"; shift 2 ;;
+    --host) shift 2 ;;
     *) shift ;;
   esac
 done
@@ -26,7 +29,7 @@ if [[ -n "${SELF_VERIFY_DSH_HEADLESS:-}" ]]; then
     echo "playwright actor: SELF_VERIFY_DSH_HEADLESS is not a runnable script" >&2
     exit 1
   }
-  exec bash "$SELF_VERIFY_DSH_HEADLESS" --bin "$BIN" --provider "$PROVIDER" --work "$WORK" --out "$OUT"
+  exec bash "$SELF_VERIFY_DSH_HEADLESS" --bin "$BIN" --provider "$PROVIDER" --work "$WORK" --out "$OUT" --prompt-file "$PROMPT_FILE" --log "$LOG"
 fi
 
 if [[ "${SELF_VERIFY_PLAYWRIGHT:-}" == "1" ]]; then
@@ -38,7 +41,7 @@ if [[ "${SELF_VERIFY_PLAYWRIGHT:-}" == "1" ]]; then
   export SELF_VERIFY_DSH_BIN="$BIN"
   export SELF_VERIFY_PROVIDER="$PROVIDER"
   export SELF_VERIFY_WORK="$WORK"
-  exec "$SELF_VERIFY_PLAYWRIGHT_BIN"
+  exec "$SELF_VERIFY_PLAYWRIGHT_BIN" "${ARGS[@]}"
 fi
 
 echo "dsh actor: extension point only — set SELF_VERIFY_DSH_HEADLESS or SELF_VERIFY_PLAYWRIGHT=1 + SELF_VERIFY_PLAYWRIGHT_BIN" >&2

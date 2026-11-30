@@ -187,6 +187,36 @@ describe("self-verify-score", () => {
     }
   }, TIMEOUT)
 
+  test("L3 follows the resumed MiMo session past helper Runs and a same-group ephemeral call", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-main-session-"))
+    try {
+      const fixtureRun = fixture("cursor", "pass")
+      const base = fs.readFileSync(fixtureRun.log, "utf8")
+      const log = path.join(dir, "debug.log")
+      const isolated = [
+        "outbound Run: conversation=title conversationGroupId=title checkpointLen=0 incomingTools=1",
+        ...base.split("\n").map(line => line.startsWith("outbound Run:")
+          ? line + " conversationGroupId=main incomingTools=12"
+          : line === "self-verify: follow-up boundary"
+            ? [
+              "outbound Run: conversation=ephemeral conversationGroupId=main checkpointLen=0 incomingTools=4",
+              "cache diagnosis: conversation=ephemeral conversationGroupId=main continuity=cold coldReason=ephemeral",
+              "self-verify: follow-up boundary main=main",
+              "outbound Run: conversation=helper conversationGroupId=helper checkpointLen=0 incomingTools=8",
+            ].join("\n") : line),
+      ].join("\n")
+      fs.writeFileSync(log, isolated)
+      const args = ["--provider", "cursor", "--host", "mimo", "--log", log, "--report", fixtureRun.report]
+      expect(score(args).status).toBe(0)
+      fs.writeFileSync(log, isolated.replace(" main=main", ""))
+      const ambiguous = score(args)
+      expect(ambiguous.status).toBe(2)
+      expect(JSON.parse(ambiguous.stdout).rows.find((r: { id: string }) => r.id === "L3").result).toBe("blocked")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("L3 ignores a warm line from before the follow-up Run", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-warm-"))
     try {
@@ -351,12 +381,13 @@ describe("self-verify-score", () => {
     }
   }, TIMEOUT)
 
-  test("L5 fails when a tool-less run emits a host tool call", () => {
+  test("L5 fails on tool-less execution and ignores calls on ordinary Runs", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l5-"))
     try {
       const log = path.join(dir, "debug.log")
       const report = path.join(dir, "report.json")
-      fs.writeFileSync(log, fs.readFileSync(fixture("cursor", "pass").log, "utf8") + "EMITTED tool-call name=bash\n")
+      const base = fs.readFileSync(fixture("cursor", "pass").log, "utf8")
+      fs.writeFileSync(log, base + "outbound Run: incomingTools=0\nEMITTED tool-call name=bash\n")
       const body = JSON.parse(fs.readFileSync(fixture("cursor", "pass").report, "utf8"))
       body.capabilities.helper = false
       fs.writeFileSync(report, JSON.stringify(body, null, 2) + "\n")
@@ -368,6 +399,9 @@ describe("self-verify-score", () => {
       const l5 = JSON.parse(result.stdout).rows.find((r: { id: string }) => r.id === "L5")
       expect(l5.result).toBe("failed")
       expect(l5.evidence).toMatch(/emitted a host tool-call/)
+      fs.writeFileSync(log, base + "outbound Run: incomingTools=1\nEMITTED tool-call name=bash\n")
+      const ordinary = score(["--provider", "cursor", "--host", "omp", "--log", log, "--report", report])
+      expect(JSON.parse(ordinary.stdout).rows.find((r: { id: string }) => r.id === "L5").result).toBe("skipped")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -415,7 +449,7 @@ describe("self-verify-eval", () => {
 
   test("score-only mode scores a fixture directory", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ocp-eval-home-"))
-    const run = path.join(home, "fixture-run")
+    const run = path.join(home, "operator's fixture-run")
     fs.mkdirSync(run)
     const src = path.join(ROOT, "eval", "self-verify", "cursor", "fixtures", "pass")
     fs.copyFileSync(path.join(src, "debug.log"), path.join(run, "debug.log"))
@@ -424,8 +458,10 @@ describe("self-verify-eval", () => {
       const result = spawnSync("bash", [
         EVAL, "--provider", "cursor", "--host", "omp",
         "--score-only", run,
-      ], { cwd: ROOT, env: { ...env, OCP_EVAL_HOME: home }, encoding: "utf8", timeout: TIMEOUT })
+      ], { cwd: ROOT, env: { ...env, OCP_EVAL_HOME: path.join(home, "unused-cache") }, encoding: "utf8", timeout: TIMEOUT })
       expect(result.status).toBe(0)
+      expect(result.stdout).toContain("SELF_VERIFY_VERDICT=pass")
+      expect(fs.existsSync(path.join(home, "unused-cache"))).toBe(false)
       expect(fs.existsSync(path.join(run, "score.json"))).toBe(true)
       expect(JSON.parse(fs.readFileSync(path.join(run, "score.json"), "utf8")).verdict).toBe("pass")
     } finally {
@@ -670,10 +706,8 @@ describe("self-verify actors", () => {
         "",
       )
       expect(guessed.tools.seen).toContain("not_a_host_tool")
-      expect(guessed.steps.t7.ok).toBe(false)
-      expect(guessed.steps.t7.evidence).toContain("not_a_host_tool")
-      expect(guessed.steps.p3.ok).toBe(false)
-      expect(guessed.steps.p3.evidence).toContain("not_a_host_tool")
+      expect(guessed.steps.t7.blocked).toBe(true)
+      expect(guessed.steps.p3.blocked).toBe(true)
 
       const advertised = runJson(
         "advertised",
@@ -704,9 +738,8 @@ describe("self-verify actors", () => {
       expect(rpc.status, rpc.stderr).toBe(0)
       const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
       expect(rpcPayload.tools.seen).toContain("not_a_host_tool")
-      expect(rpcPayload.steps.t7.ok).toBe(false)
-      expect(rpcPayload.steps.t7.evidence).toContain("not_a_host_tool")
-      expect(rpcPayload.steps.p3.ok).toBe(false)
+      expect(rpcPayload.steps.t7.blocked).toBe(true)
+      expect(rpcPayload.steps.p3.blocked).toBe(true)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -909,14 +942,14 @@ describe("self-verify actors", () => {
       const startup = runJson("startup", "startup")
       expect(startup.steps.h2.ok).toBe(true)
       expect(startup.steps.h2.evidence).toMatch(/no plan-tool/)
-      expect(startup.steps.t7.skipped).toBe(true)
+      expect(startup.steps.t7.blocked).toBe(true)
       expect(startup.steps.t7.ok).toBeUndefined()
 
       const planned = runJson("plans", "plans")
       expect(planned.steps.h2.ok).toBe(false)
       expect(planned.steps.h2.evidence).toContain(".mimocode/plans")
       expect(planned.steps.h2.evidence).not.toContain(dir)
-      expect(planned.steps.t7.skipped).toBe(true)
+      expect(planned.steps.t7.blocked).toBe(true)
       expect(planned.steps.t7.evidence ?? "").not.toContain(".mimocode")
 
       const rpcWork = path.join(dir, "rpc-plans")
@@ -937,7 +970,7 @@ describe("self-verify actors", () => {
       expect(rpcPayload.steps.h2.ok).toBe(false)
       expect(rpcPayload.steps.h2.evidence).toContain(".mimocode/plans")
       expect(rpcPayload.steps.h2.evidence).not.toContain(rpcWork)
-      expect(rpcPayload.steps.t7.skipped).toBe(true)
+      expect(rpcPayload.steps.t7.blocked).toBe(true)
       expect(rpcPayload.steps.t7.evidence ?? "").not.toContain(".mimocode")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -949,7 +982,7 @@ describe("self-verify actors", () => {
     try {
       const binDir = path.join(dir, "bin")
       fs.mkdirSync(binDir)
-      writeExe(path.join(binDir, "mimo"), "#!/bin/sh\nexit 0\n")
+      writeExe(path.join(binDir, "mimo"), "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"text\"}'\n")
       const runDir = path.join(dir, "run")
       fs.mkdirSync(runDir)
       fs.writeFileSync(path.join(runDir, "debug.log"), "")
@@ -1095,7 +1128,7 @@ exit 0
       )
       expect(ordinary.payload.actor.plan).toEqual([])
       expect(ordinary.payload.steps.p1.skipped).toBe(true)
-      expect(ordinary.responses[0].confirmed).toBe(true)
+      expect(ordinary.responses[0].confirmed).toBe(false)
 
       const plan = run(
         "plan",
@@ -1129,18 +1162,18 @@ exit 0
         const result = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
           "--host", "omp", "--provider", "cursor", "--work", work,
           "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
-        ])
+        ], { SELF_VERIFY_RPC_TIMEOUT: "1" })
         expect(result.status, result.stderr).toBe(0)
         return JSON.parse(fs.readFileSync(out, "utf8"))
       }
 
       const clean = run("clean", "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"agent_end\"}'\nexit 0\n")
-      expect(clean.steps.t2.ok).toBe(true)
+      expect(clean.steps.t2.blocked).toBe(true)
 
       const killed = run("killed", "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"agent_end\"}'\nsleep 30\n")
       expect(killed.steps.t2.ok).toBeUndefined()
       expect(killed.steps.t2.blocked).toBe(true)
-      expect(killed.steps.t2.evidence).toMatch(/actor stopped the host/)
+      expect(killed.steps.t2.evidence).toMatch(/schema exercise incomplete/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -1183,3 +1216,200 @@ exit 0
     }
   }, TIMEOUT)
 })
+
+describe("self-verify run boundaries", () => {
+  test("RPC waits for both settled turns and records stock tool execution events", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-rpc-turns-"))
+    try {
+      const bin = path.join(dir, "host")
+      writeExe(bin, `#!/usr/bin/env python3
+import json, os, select, sys
+from pathlib import Path
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+host = os.environ["STUB_HOST"]
+for index in range(2):
+    request = json.loads(sys.stdin.readline())
+    assert request["message"] == ("initial exercise" if index == 0 else "continue")
+    emit(type="agent_end")
+    assert not select.select([sys.stdin], [], [], 0.1)[0], "follow-up arrived before settlement"
+    emit(type="tool_execution_start", toolName="write", toolCallId="call-stub")
+    emit(type="tool_execution_end", toolName="write", toolCallId="call-stub", isError=False)
+    Path("hello.txt").write_text("hello")
+    if host == "omp":
+        emit(type="prompt_result", id=request["id"], status="completed", agentInvoked=True, sessionSettled=False)
+        assert not select.select([sys.stdin], [], [], 0.1)[0], "follow-up arrived before session_settled"
+        emit(type="session_settled")
+    else:
+        emit(type="agent_settled", aborted=False)
+sys.stdin.read()
+`)
+      const prompt = path.join(dir, "prompt")
+      fs.writeFileSync(prompt, "initial exercise")
+      for (const host of ["pi", "omp"]) {
+        const work = path.join(dir, host)
+        fs.mkdirSync(work)
+        const log = path.join(work, "debug.log")
+        const out = path.join(work, "actor.json")
+        fs.writeFileSync(log, "extractTools: 1 incoming → 1 advertised [write]\n")
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+          "--host", host, "--provider", "cursor", "--work", work, "--prompt-file", prompt,
+          "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_HOST: host, SELF_VERIFY_RPC_TIMEOUT: "5" })
+        expect(result.status, result.stderr).toBe(0)
+        const actor = JSON.parse(fs.readFileSync(out, "utf8"))
+        expect(actor.followUp.delivered).toBe(true)
+        expect(actor.tools.seen).toContain("write")
+        expect(actor.steps.t2.evidence).toContain("completed turns=2")
+        expect(actor.steps.t2.ok).toBe(true)
+        expect(actor.steps.p3.ok).toBe(true)
+        expect(fs.readFileSync(log, "utf8")).toContain("self-verify: follow-up boundary")
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("Pi settlement does not hide the final assistant's error", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-pi-error-"))
+    try {
+      const bin = path.join(dir, "pi-stub")
+      writeExe(bin, `#!/bin/sh
+IFS= read -r prompt
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"fixture error"}}'
+printf '%s\\n' '{"type":"agent_settled","aborted":false}'
+cat >/dev/null
+`)
+      const prompt = path.join(dir, "prompt")
+      const log = path.join(dir, "debug.log")
+      const out = path.join(dir, "actor.json")
+      fs.writeFileSync(prompt, "probe")
+      fs.writeFileSync(log, "")
+      const result = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "pi", "--provider", "cursor", "--work", dir, "--prompt-file", prompt,
+        "--log", log, "--out", out, "--bin", bin,
+      ], { SELF_VERIFY_RPC_TIMEOUT: "5" })
+      expect(result.status, result.stderr).toBe(0)
+      const actor = JSON.parse(fs.readFileSync(out, "utf8"))
+      expect(actor.followUp.delivered).toBe(false)
+      expect(actor.steps.t2.ok).toBe(false)
+      expect(actor.steps.t2.evidence).toContain("prompt failed=True")
+      expect(fs.readFileSync(out, "utf8")).not.toContain("fixture error")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("DSH runner receives the prompt and log and leaves only projected evidence", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-dsh-"))
+    try {
+      const runner = path.join(dir, "runner")
+      writeExe(runner, `#!/usr/bin/env bash
+set -eu
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prompt-file) prompt="$2" ;;
+    --log) log="$2" ;;
+    --out) out="$2" ;;
+  esac
+  shift 2
+done
+grep -q 'Embedded agent checklist' "$prompt"
+test "$log" = "$DEVIN_PROVIDER_DEBUG_FILE"
+printf '%s\n' 'outbound Run: cascadeIdHash=fixture-cascade tools=2' 'cache diagnosis: continuity=cold cascadeIdHash=fixture-cascade prefixHash=aa' >"$log.1"
+printf '%s\n' "debug: enabled file=$log" 'unstructured diagnostic fixture-private-data' 'self-verify: follow-up boundary' 'outbound Run: cascadeIdHash=fixture-cascade tools=2' 'cache diagnosis: continuity=warm cascadeIdHash=fixture-cascade prefixHash=aa' >"$log"
+cp "$STUB_REPORT" "$out"
+`)
+      const home = path.join(dir, "runs")
+      const result = spawnSync("bash", [EVAL, "--provider", "devin", "--host", "dsh"], {
+        cwd: ROOT,
+        env: {
+          ...env, OCP_EVAL_HOME: home, DSH_CLI_BIN: "/usr/bin/true", SELF_VERIFY_DSH_HEADLESS: runner,
+          SELF_VERIFY_I_ACCEPT_UNSANDBOXED: "1", DEVIN_API_KEY: "test-key", STUB_REPORT: fixture("devin", "pass").report,
+        },
+        encoding: "utf8", timeout: TIMEOUT,
+      })
+      expect(result.error).toBeUndefined()
+      const run = path.join(home, fs.readdirSync(home)[0]!)
+      expect(fs.readdirSync(run).sort()).toEqual(["debug.log", "report.json", "score.json"])
+      const retained = fs.readFileSync(path.join(run, "debug.log"), "utf8")
+      expect(retained).not.toContain(dir)
+      expect(retained).not.toContain("fixture-cascade")
+      expect(retained).not.toContain("fixture-private-data")
+      expect(retained).toContain("cascadeIdHash=run-1")
+      const payload = JSON.parse(fs.readFileSync(path.join(run, "score.json"), "utf8"))
+      expect(payload.rows.find((row: { id: string }) => row.id === "L3").result).toBe("passed")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("an invalid score-only report replaces the previous result with incomplete", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-invalid-"))
+    try {
+      const args = [EVAL, "--provider", "cursor", "--host", "omp", "--score-only", dir]
+      fs.copyFileSync(fixture("cursor", "pass").log, path.join(dir, "debug.log"))
+      fs.copyFileSync(fixture("cursor", "pass").report, path.join(dir, "report.json"))
+      expect(spawnSync("bash", args, { cwd: ROOT, env, timeout: TIMEOUT }).status).toBe(0)
+      fs.writeFileSync(path.join(dir, "report.json"), "{")
+      const bad = spawnSync("bash", args, { cwd: ROOT, env, encoding: "utf8", timeout: TIMEOUT })
+      expect(bad.status).toBe(2)
+      expect(bad.stdout).toContain("SELF_VERIFY_VERDICT=incomplete")
+      expect(JSON.parse(fs.readFileSync(path.join(dir, "score.json"), "utf8")).verdict).toBe("incomplete")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+})
+
+test("cancelling the eval entrypoint reaps its host before deleting the scratch directory", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-cancel-eval-"))
+  try {
+    const host = path.join(dir, "mimo")
+    const marker = path.join(dir, "host-ready")
+    const finished = path.join(dir, "host-stopped")
+    writeExe(host, `#!/usr/bin/env python3
+import os, signal, sys, time
+from pathlib import Path
+
+def stop(*_):
+    Path(os.environ["STUB_STOPPED"]).write_text(str(Path("hello.txt").exists()))
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+Path("hello.txt").write_text("hello")
+Path(os.environ["STUB_READY"]).write_text(str(os.getpid()))
+while True:
+    time.sleep(0.05)
+`)
+    const home = path.join(dir, "runs")
+    const child = spawn("bash", [EVAL, "--provider", "cursor", "--host", "mimo"], {
+      cwd: ROOT,
+      env: {
+        ...env, PATH: dir + path.delimiter + (process.env.PATH ?? ""), OCP_EVAL_HOME: home, STUB_READY: marker,
+        STUB_STOPPED: finished, CURSOR_API_KEY: "test-key", SELF_VERIFY_I_ACCEPT_UNSANDBOXED: "1",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    })
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)))
+    try {
+      expect(await waitFor(() => fs.existsSync(marker), 8_000)).toBe(true)
+      child.kill("SIGTERM")
+      expect(await exited).toBe(143)
+      expect(fs.readFileSync(finished, "utf8")).toBe("True")
+      const stoppedPid = Number(fs.readFileSync(marker, "utf8"))
+      expect(spawnSync("kill", ["-0", String(stoppedPid)]).status).not.toBe(0)
+      const run = path.join(home, fs.readdirSync(home)[0]!)
+      expect(fs.readdirSync(run)).toEqual(["debug.log"])
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM")
+        await exited
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}, TIMEOUT)

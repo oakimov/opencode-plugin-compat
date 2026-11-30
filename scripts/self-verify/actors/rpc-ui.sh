@@ -26,9 +26,14 @@ if [[ -z "$MODEL" ]]; then
   fi
 fi
 
-python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY'
+export PYTHONDONTWRITEBYTECODE=1
+export SELF_VERIFY_ACTOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY'
 import json, os, re, select, signal, subprocess, sys, time
 from pathlib import Path
+
+sys.path.insert(0, os.environ.pop("SELF_VERIFY_ACTOR_DIR"))
+from evidence import note_extract_tools
 
 # Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
 if len(sys.argv) != 9:
@@ -37,19 +42,33 @@ bin_name, host, provider, work, prompt_file, log_path, out_path, model = sys.arg
 prompt = Path(prompt_file).read_text(encoding="utf-8")
 continue_prompt = "continue"
 env = os.environ.copy()
-cmd = [bin_name, "--mode", "rpc", "--model", model, "-p", work]
+deadline = time.monotonic() + int(os.environ.get("SELF_VERIFY_RPC_TIMEOUT", "900"))
+stopping = False
+proc = None
+
+
+def stop_requested(signum, frame):
+    global stopping
+    stopping = True
+
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, stop_requested)
+
+cmd = [bin_name, "--mode", "rpc", "--model", model, "--no-session"]
+if stopping:
+    raise SystemExit(143)
 proc = subprocess.Popen(
     cmd,
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
     bufsize=0,
     env=env,
     cwd=work,
-    start_new_session=True,  # own process group for cancellation
+    start_new_session=True,
 )
-assert proc.stdin and proc.stdout and proc.stderr
-pgid = os.getpgid(proc.pid)
+assert proc.stdin and proc.stdout
 
 ask_answers = []
 plan_outcomes = []
@@ -60,36 +79,18 @@ catalog_inspected = False
 tool_calls: list[str] = []
 tool_events: list[tuple[str, dict]] = []
 CALL_ID_KEYS = ("callID", "callId", "call_id", "toolCallId", "tool_call_id")
-deadline = time.time() + int(os.environ.get("SELF_VERIFY_RPC_TIMEOUT", "900"))
-stopping = False
+decline_seen = False
+tools_after_decline = False
 
 
-def stop_group(signum=None, frame=None) -> None:
-    global stopping
-    stopping = True
+def send(obj: dict) -> bool:
+    if stopping:
+        return False
     try:
-        os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-
-
-for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    try:
-        signal.signal(sig, stop_group)
-    except Exception:
-        pass
-
-
-def send(obj: dict) -> None:
-    if stopping or proc.poll() is not None or proc.stdin is None:
-        return
-    proc.stdin.write((json.dumps(obj) + "\n").encode())
-    proc.stdin.flush()
+        proc.stdin.write((json.dumps(obj) + "\n").encode())
+        return True
+    except BrokenPipeError:
+        return False
 
 
 def respond_ui(req: dict) -> None:
@@ -105,40 +106,36 @@ def respond_ui(req: dict) -> None:
             if "continue" in text:
                 choice = opt
                 break
-        if choice is None and options:
-            if plan_phase == 0:
-                for opt in options:
-                    t = str(opt).lower()
-                    if any(k in t for k in ("yes", "approve", "accept", "allow")):
-                        choice = opt
-                        break
-                choice = choice or options[0]
-                plan_outcomes.append({"outcome": "approved"})
+        if choice is None and provider == "cursor" and ("plan" in title or "mode" in title):
+            words = ("yes", "approve", "accept", "allow") if plan_phase == 0 else (
+                "no", "decline", "dismiss", "reject", "cancel",
+            )
+            choice = next(
+                (opt for opt in options if isinstance(opt, str) and opt.lower().split()[:1]
+                 and opt.lower().split()[0].strip(":") in words),
+                None,
+            )
+            if choice is not None:
+                plan_outcomes.append({"outcome": "approved" if plan_phase == 0 else "declined"})
                 plan_phase = 1
-            else:
-                for opt in options:
-                    t = str(opt).lower()
-                    if any(k in t for k in ("no", "decline", "dismiss", "reject", "cancel")):
-                        choice = opt
-                        break
-                choice = choice or options[-1]
-                plan_outcomes.append({"outcome": "declined"})
-        if choice is not None and "continue" in str(choice).lower():
+        if choice is None or not isinstance(choice, str):
+            send({"type": "extension_ui_response", "id": rid, "cancelled": True})
+            return
+        if "continue" in choice.lower():
             ask_answers.append({"answer": "continue"})
         send({"type": "extension_ui_response", "id": rid, "value": choice})
         return
     if method == "confirm":
-        # plan_phase starts at 0, so `plan_phase >= 0` is true for every confirm.
         # Only a plan or mode dialog is a plan review. Anything else is confirmed
         # and is not stored as an approved or declined plan.
-        if "plan" in title or "mode" in title:
+        if provider == "cursor" and ("plan" in title or "mode" in title):
             confirmed = plan_phase == 0
             plan_outcomes.append({"outcome": "approved" if confirmed else "declined"})
             if confirmed:
                 plan_phase = 1
             send({"type": "extension_ui_response", "id": rid, "confirmed": confirmed})
             return
-        send({"type": "extension_ui_response", "id": rid, "confirmed": True})
+        send({"type": "extension_ui_response", "id": rid, "confirmed": False})
         return
     if method == "input":
         ask_answers.append({"answer": "continue"})
@@ -281,8 +278,6 @@ def ingest_catalog(msg: dict) -> None:
             catalog_tools.update(names)
 
 
-send({"type": "prompt", "message": prompt})
-
 # Bytes already taken off the pipe stay here. select() cannot see them, so a
 # second JSON line in the same write must be returned without waiting for idle.
 stdout_buf = b""
@@ -291,9 +286,9 @@ stdout_buf = b""
 def read_stdout_line(timeout: float) -> str | None:
     """One stdout line, None on timeout, or '' on EOF."""
     global stdout_buf
-    deadline_at = time.time() + timeout
+    deadline_at = time.monotonic() + timeout
     while b"\n" not in stdout_buf:
-        remaining = deadline_at - time.time()
+        remaining = deadline_at - time.monotonic()
         if remaining <= 0:
             return None
         ready, _, _ = select.select([proc.stdout], [], [], remaining)
@@ -311,88 +306,120 @@ def read_stdout_line(timeout: float) -> str | None:
 
 
 follow_up_sent = False
-idle_rounds = 0
+turns_completed = 0
+command_id = "self-verify-initial"
+pending_settlement = False
+rpc_failed = False
+last_assistant_failed = False
+tool_errors = 0
 try:
-    while time.time() < deadline and not stopping:
-        line = read_stdout_line(1.0)
+    send({"type": "prompt", "id": command_id, "message": prompt})
+    while time.monotonic() < deadline and not stopping:
+        line = read_stdout_line(min(0.25, max(0, deadline - time.monotonic())))
         if line is None:
-            idle_rounds += 1
-            if idle_rounds > 30 and not follow_up_sent:
-                Path(log_path).write_text(
-                    Path(log_path).read_text(encoding="utf-8", errors="replace")
-                    + "\nself-verify: follow-up boundary\n",
-                    encoding="utf-8",
-                    errors="replace",
-                )
-                send({"type": "prompt", "message": continue_prompt})
-                follow_up_sent = True
-                idle_rounds = 0
-            if proc.poll() is not None:
-                break
             continue
         if line == "":
             break
-        idle_rounds = 0
-        line = line.strip()
-        if not line:
-            continue
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(msg, dict):
+            continue
         typ = msg.get("type")
+        if not isinstance(typ, str):
+            continue
         event_types.append(typ)
-        # A tool call is not a catalog read. Only a tools/availableTools/toolList
-        # list on some other event marks the advertised catalog inspected.
-        if typ in ("tool_call", "tool", "tool_use"):
+        if typ in ("tool_execution_start", "tool_call", "tool", "tool_use"):
             name = msg.get("name") or msg.get("tool") or msg.get("toolName")
             part = msg.get("part") if isinstance(msg.get("part"), dict) else None
             if part and isinstance(part.get("tool"), str):
                 name = part.get("tool")
-            if isinstance(name, str):
+            if isinstance(name, str) and re.fullmatch(r"[A-Za-z_][\w.-]*", name):
                 tool_calls.append(name)
                 tool_events.append((name, msg))
+                tools_after_decline |= decline_seen
+        elif typ == "tool_execution_end":
+            tool_errors += msg.get("isError") is True
         else:
             ingest_catalog(msg)
+
+        if typ == "message_end":
+            message = msg.get("message")
+            if isinstance(message, dict) and message.get("role") == "assistant":
+                last_assistant_failed = message.get("stopReason") in ("error", "aborted")
         if typ == "extension_ui_request":
             respond_ui(msg)
-        if typ in ("agent_end", "exit", "shutdown"):
+            decline_seen |= bool(plan_outcomes and plan_outcomes[-1]["outcome"] == "declined")
+        if typ in ("exit", "shutdown"):
+            break
+
+        turn_done = False
+        if typ == "response" and msg.get("id") == command_id and msg.get("success") is False:
+            rpc_failed = True
+            break
+        if host == "omp":
+            if typ == "prompt_result" and msg.get("id") == command_id:
+                if msg.get("status") != "completed" or msg.get("agentInvoked") is not True:
+                    rpc_failed = True
+                    break
+                turn_done = msg.get("sessionSettled") is True
+                pending_settlement = not turn_done
+            elif typ == "session_settled" and pending_settlement:
+                turn_done = True
+        elif typ == "agent_settled":
+            if msg.get("aborted") is True or last_assistant_failed:
+                rpc_failed = True
+                break
+            turn_done = True
+
+        if not turn_done:
+            continue
+        turns_completed += 1
+        if turns_completed == 2:
+            break
+        command_id = "self-verify-follow-up"
+        pending_settlement = False
+        last_assistant_failed = False
+        decline_seen = False
+        with Path(log_path).open("a", encoding="utf-8") as log:
+            log.write("\nself-verify: follow-up boundary\n")
+        follow_up_sent = send({"type": "prompt", "id": command_id, "message": continue_prompt})
+        if not follow_up_sent:
             break
 finally:
-    try:
-        send({"type": "interrupt"})
-    except Exception:
-        pass
-    stop_group()
-    try:
-        proc.wait(timeout=8)
-    except Exception:
+    proc.stdin.close()
+    if not stopping:
         try:
-            os.killpg(pgid, signal.SIGKILL)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        try:
-            proc.wait(timeout=3)
-        except Exception:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
             pass
+    # Stop the owned group even if its leader has already exited.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            if proc.poll() is None:
+                proc.send_signal(sig)
+            continue
+        limit = time.monotonic() + 0.5
+        while time.monotonic() < limit:
+            proc.poll()
+            try:
+                os.killpg(proc.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                break
+            time.sleep(0.025)
+    proc.wait(timeout=3)
+    proc.stdout.close()
 
-stderr = ""
-try:
-    if proc.stderr:
-        stderr = proc.stderr.read().decode("utf-8", "replace")[-4000:]
-except Exception:
-    pass
+if stopping:
+    raise SystemExit(143)
 
-Path(log_path).write_text(
-    Path(log_path).read_text(encoding="utf-8", errors="replace") + ("\n" + stderr if stderr else ""),
-    encoding="utf-8",
-    errors="replace",
-)
-
-hello = list(Path(work).rglob("hello.txt"))[:3]
+hello_path = Path(work) / "hello.txt"
+hello = hello_path.is_file() and not hello_path.is_symlink() and hello_path.stat().st_size > 0
 plan_hits = plan_tool_hits(Path(work), host)
 if plan_hits:
     listed = ", ".join(plan_hits)
@@ -403,13 +430,11 @@ else:
 # name when the host event's call id matches an EMITTED tool-call; otherwise
 # the host name. A name absent from the advertised catalog is guessed.
 log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+if note_extract_tools(log_text, catalog_tools):
+    catalog_inspected = True
 emitted_by_id = emitted_tool_names(log_text)
 judged = [joined_tool_name(name, ev, emitted_by_id) for name, ev in tool_events]
-guessed = sorted(
-    set(judged)
-    if not catalog_inspected
-    else {name for name in judged if name not in catalog_tools}
-) if judged else []
+guessed = sorted(set(judged) - catalog_tools) if catalog_inspected else []
 if guessed:
     listed = ", ".join(guessed)
     t7 = {"ok": False, "evidence": f"guessed or unadvertised tool name: {listed}"}
@@ -418,10 +443,13 @@ elif tool_calls and catalog_inspected:
     t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
     p3 = {"ok": True, "evidence": "emitted tools belong to the advertised catalog"}
 else:
-    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
-    p3 = {"ok": False, "evidence": "no tool calls to validate"}
+    t7 = p3 = {"blocked": True, "evidence": "need both advertised catalog and executed tools"}
 todo_names = [t for t in tool_calls if re.search(r"todo|tasklist|task_list", t, re.I)]
-helper_names = [t for t in tool_calls if re.search(r"task|subagent|delegate", t, re.I)]
+helper_names = {"task", "subagent", "delegate", "actor"} & (catalog_tools | set(judged))
+image_advertised = provider == "cursor" and "cursor_image_save" in catalog_tools
+todo_advertised = bool({"todowrite", "todo_write"} & catalog_tools or todo_names)
+if tools_after_decline:
+    t7 = {"ok": False, "evidence": "tools ran after decline"}
 def bridge_name(name: str) -> bool:
     return name.startswith("cursor_") or (provider == "devin" and name in ("plan_enter", "plan_exit"))
 
@@ -429,14 +457,14 @@ def bridge_name(name: str) -> bool:
 # plan_enter/exit are Cursor-bridge leaks for Devin. They count as advertised
 # only when they were in the catalog read, not because some call used the name.
 advertised_names = sorted(name for name in catalog_tools if bridge_name(name)) if catalog_inspected else []
-emitted_names = sorted({name for name in tool_calls if bridge_name(name)})
+emitted_names = sorted(name for name in set(judged) | set(emitted_by_id.values()) if bridge_name(name))
 bridge_names = sorted(set(advertised_names) | set(emitted_names))
 
 incomplete = False
 reason = ""
 if not Path(log_path).read_text(encoding="utf-8", errors="replace").strip() and not event_types:
     incomplete = True
-    reason = f"{bin_name} --mode rpc produced no events; is the host wired for {provider}?"
+    reason = f"{host} RPC produced no events; is the host wired for {provider}?"
 
 t1 = (
     {"ok": True, "evidence": f"hello present; tools={tool_calls[:8]}"}
@@ -445,7 +473,7 @@ t1 = (
 )
 t4 = (
     {"blocked": True, "evidence": f"todo calls seen ({len(todo_names)}) but lifecycle not verified by rpc actor"}
-    if todo_names
+    if todo_advertised
     else {"skipped": True, "evidence": "no todo tool call observed"}
 )
 
@@ -456,12 +484,12 @@ payload = {
     "capabilities": {
         "ask": True,
         "plan": provider == "cursor",
-        "todoList": bool(todo_names),
+        "todoList": todo_advertised,
         "helper": bool(helper_names),
-        "imageSave": False,
+        "imageSave": image_advertised,
     },
     "actor": {"ask": ask_answers, "plan": plan_outcomes},
-    "followUp": {"delivered": follow_up_sent, "marker": "self-verify: follow-up boundary"},
+    "followUp": {"delivered": follow_up_sent and turns_completed == 2, "marker": "self-verify: follow-up boundary"},
     "catalogInspected": catalog_inspected,
     "steps": {
         "t1": t1,
@@ -470,14 +498,14 @@ payload = {
                 "blocked": True,
                 "failures": [],
                 "evidence": (
-                    f"rpc exit={proc.returncode}; actor stopped the host before a schema check"
+                    f"rpc exit={proc.returncode}; completed turns={turns_completed}; schema exercise incomplete"
                 ),
             }
-            if proc.returncode in (-signal.SIGTERM, -signal.SIGKILL, None)
+            if not rpc_failed and not tool_errors and turns_completed != 2
             else {
-                "ok": not incomplete and proc.returncode == 0,
+                "ok": not rpc_failed and not tool_errors and proc.returncode in (0, -signal.SIGTERM),
                 "failures": [],
-                "evidence": f"rpc exit={proc.returncode}; events={len(event_types)}",
+                "evidence": f"rpc exit={proc.returncode}; completed turns={turns_completed}; prompt failed={rpc_failed}; tool errors={tool_errors}",
             }
         ),
         "t3": (
@@ -487,7 +515,7 @@ payload = {
         ),
         "t4": t4,
         "t5": (
-            {"ok": True, "evidence": f"helper tools={helper_names}"}
+            {"blocked": True, "evidence": "helper advertised; completion not verified"}
             if helper_names
             else {"skipped": True, "evidence": "no helper tool call observed"}
         ),
@@ -502,27 +530,23 @@ payload = {
             else {"skipped": True, "evidence": "no plan dialog observed"}
         ),
         "p2": (
-            {"ok": True, "evidence": "decline auto-actor"}
+            {"ok": not tools_after_decline, "evidence": "tools ran after decline" if tools_after_decline else "decline auto-actor"}
             if any(p.get("outcome") == "declined" for p in plan_outcomes)
             else {"skipped": True, "evidence": "no decline observed"}
         ),
         "p3": p3,
-        "h1": {
-            "ok": bool(hello),
-            "evidence": "scratch hello present" if hello else "no scratch artifact; cannot assert checkout safety",
-        },
+        "h1": {"skipped": True, "evidence": "actor does not audit the provider checkout"},
         "h2": h2,
-        "h3": {
-            "ok": bool(hello),
-            "evidence": "scratch only; image not asserted by rpc actor" if hello else "no scratch artifact",
-        },
+        "h3": (
+            {"blocked": True, "evidence": "image save advertised; actor cannot verify its target"}
+            if image_advertised else {"ok": hello, "evidence": "checked hello.txt under scratch"}
+        ),
     },
     "cursorBridgeAdvertised": bool(advertised_names),
     "cursorBridgeEmitted": bool(emitted_names),
     "cursorBridgeNames": bridge_names,
     "imageTargetExists": False,
     "imageTargetSize": 0,
-    "events": event_types[-50:],
     "tools": {"seen": sorted(set(tool_calls)), "catalog": sorted(catalog_tools)[:64]},
 }
 if incomplete:
