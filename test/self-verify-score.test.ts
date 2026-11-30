@@ -712,6 +712,166 @@ describe("self-verify actors", () => {
     }
   }, TIMEOUT)
 
+  test("a MiMo actor event joined to an advertised task call passes T7 and P3", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-actor-join-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      writeExe(bin, "#!/bin/sh\nif [ -n \"$STUB_STDOUT\" ]; then printf '%s\\n' \"$STUB_STDOUT\"; fi\nexit 0\n")
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+      const catalog = "extractTools: 4 incoming → 4 advertised tools=abc [bash,read,task,write]\n"
+      const callId = "cursor_sess_4"
+
+      function runJson(name: string, event: unknown, logText: string) {
+        const work = path.join(dir, name)
+        const log = path.join(dir, `${name}.log`)
+        const out = path.join(dir, `${name}.json`)
+        fs.mkdirSync(work)
+        fs.writeFileSync(log, logText)
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+          "--host", "mimo", "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_STDOUT: JSON.stringify(event) })
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(fs.readFileSync(out, "utf8"))
+      }
+
+      const joined = runJson(
+        "joined",
+        { type: "tool_use", part: { type: "tool", tool: "actor", callID: callId } },
+        catalog + `exec: EMITTED tool-call toolCallId=${callId} toolName=task inputLen=11\n`,
+      )
+      expect(joined.tools.seen).toContain("actor")
+      expect(joined.steps.t7.skipped).toBe(true)
+      expect(joined.steps.t7.evidence).not.toContain("actor")
+      expect(joined.steps.p3.ok).toBe(true)
+      expect(joined.steps.p3.evidence).not.toContain("actor")
+
+      // part.id is the part's own id. An explicit callID that does not match
+      // must not join a different EMITTED call through that field.
+      const unmatched = runJson(
+        "unmatched",
+        {
+          type: "tool_use",
+          part: { type: "tool", id: "cursor_other_1", tool: "bash", callID: "cursor_sess_missing" },
+        },
+        catalog + "exec: EMITTED tool-call toolCallId=cursor_other_1 toolName=not_a_host_tool inputLen=2\n",
+      )
+      expect(unmatched.steps.t7.skipped).toBe(true)
+      expect(unmatched.steps.p3.ok).toBe(true)
+      expect(unmatched.steps.t7.evidence).not.toContain("not_a_host_tool")
+
+      const rpcWork = path.join(dir, "rpc")
+      const rpcLog = path.join(dir, "rpc.log")
+      const rpcOut = path.join(dir, "rpc.json")
+      fs.mkdirSync(rpcWork)
+      fs.writeFileSync(
+        rpcLog,
+        catalog + `exec: EMITTED tool-call toolCallId=${callId} toolName=task inputLen=11\n`,
+      )
+      const rpc = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "omp", "--provider", "cursor", "--work", rpcWork,
+        "--prompt-file", prompt, "--log", rpcLog, "--out", rpcOut, "--bin", bin,
+      ], {
+        STUB_STDOUT: [
+          JSON.stringify({ type: "ready", availableTools: ["bash", "read", "task", "write"] }),
+          JSON.stringify({ type: "tool_call", name: "actor", callID: callId }),
+        ].join("\n"),
+      })
+      expect(rpc.status, rpc.stderr).toBe(0)
+      const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
+      expect(rpcPayload.tools.seen).toContain("actor")
+      expect(rpcPayload.steps.t7.skipped).toBe(true)
+      expect(rpcPayload.steps.t7.evidence).not.toContain("actor")
+      expect(rpcPayload.steps.p3.ok).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("an emitted tool name that was not advertised still fails T7 and P3", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-emitted-name-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      writeExe(bin, "#!/bin/sh\nif [ -n \"$STUB_STDOUT\" ]; then printf '%s\\n' \"$STUB_STDOUT\"; fi\nexit 0\n")
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+      const catalog = "extractTools: 3 incoming → 3 advertised tools=abc [bash,read,task]\n"
+      const callId = "cursor_sess_9"
+
+      const work = path.join(dir, "emitted")
+      const log = path.join(dir, "emitted.log")
+      const out = path.join(dir, "emitted.json")
+      fs.mkdirSync(work)
+      fs.writeFileSync(
+        log,
+        catalog + `exec: EMITTED tool-call toolCallId=${callId} toolName=not_a_host_tool inputLen=4\n`,
+      )
+      const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+        "--host", "mimo", "--provider", "cursor", "--work", work,
+        "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+      ], {
+        STUB_STDOUT: JSON.stringify({
+          type: "tool_use",
+          part: { type: "tool", tool: "actor", callID: callId },
+        }),
+      })
+      expect(result.status, result.stderr).toBe(0)
+      const payload = JSON.parse(fs.readFileSync(out, "utf8"))
+      expect(payload.steps.t7.ok).toBe(false)
+      expect(payload.steps.t7.evidence).toContain("not_a_host_tool")
+      expect(payload.steps.t7.evidence).not.toContain("actor")
+      expect(payload.steps.p3.ok).toBe(false)
+      expect(payload.steps.p3.evidence).toContain("not_a_host_tool")
+
+      const fallbackWork = path.join(dir, "fallback")
+      const fallbackLog = path.join(dir, "fallback.log")
+      const fallbackOut = path.join(dir, "fallback.json")
+      fs.mkdirSync(fallbackWork)
+      fs.writeFileSync(fallbackLog, catalog)
+      const fallback = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+        "--host", "mimo", "--provider", "cursor", "--work", fallbackWork,
+        "--prompt-file", prompt, "--log", fallbackLog, "--out", fallbackOut, "--bin", bin,
+      ], {
+        STUB_STDOUT: JSON.stringify({
+          type: "tool_use",
+          part: { type: "tool", tool: "actor", callID: "cursor_sess_missing" },
+        }),
+      })
+      expect(fallback.status, fallback.stderr).toBe(0)
+      const fallbackPayload = JSON.parse(fs.readFileSync(fallbackOut, "utf8"))
+      expect(fallbackPayload.steps.t7.ok).toBe(false)
+      expect(fallbackPayload.steps.t7.evidence).toContain("actor")
+      expect(fallbackPayload.steps.p3.ok).toBe(false)
+
+      const rpcWork = path.join(dir, "rpc")
+      const rpcLog = path.join(dir, "rpc.log")
+      const rpcOut = path.join(dir, "rpc.json")
+      fs.mkdirSync(rpcWork)
+      fs.writeFileSync(
+        rpcLog,
+        `exec: EMITTED tool-call toolCallId=${callId} toolName=not_a_host_tool inputLen=4\n`,
+      )
+      const rpc = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "omp", "--provider", "cursor", "--work", rpcWork,
+        "--prompt-file", prompt, "--log", rpcLog, "--out", rpcOut, "--bin", bin,
+      ], {
+        STUB_STDOUT: [
+          JSON.stringify({ type: "ready", availableTools: ["bash", "read", "task"] }),
+          JSON.stringify({ type: "tool_call", name: "actor", callID: callId }),
+        ].join("\n"),
+      })
+      expect(rpc.status, rpc.stderr).toBe(0)
+      const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
+      expect(rpcPayload.steps.t7.ok).toBe(false)
+      expect(rpcPayload.steps.t7.evidence).toContain("not_a_host_tool")
+      expect(rpcPayload.steps.t7.evidence).not.toContain("actor")
+      expect(rpcPayload.steps.p3.ok).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("H2 ignores the host startup directory and does not assign it to T7", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-h2-"))
     try {

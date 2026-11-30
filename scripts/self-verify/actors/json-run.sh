@@ -229,6 +229,52 @@ def is_tool_execution(ev: dict) -> bool:
     return isinstance(part, dict) and part.get("type") == "tool"
 
 
+CALL_ID_KEYS = ("callID", "callId", "call_id", "toolCallId", "tool_call_id")
+
+
+def emitted_tool_names(text: str) -> dict[str, str]:
+    """Provider `exec: EMITTED tool-call toolCallId=… toolName=…` lines, last name per id."""
+    found: dict[str, str] = {}
+    for match in re.finditer(
+        r"exec:\s*EMITTED tool-call\s+toolCallId=(\S+)\s+toolName=(\S+)",
+        text,
+    ):
+        name = match.group(2).strip()
+        if name:
+            found[match.group(1)] = name
+    return found
+
+
+def joined_tool_name(host_name: str, ev: dict, emitted: dict[str, str]) -> str:
+    """Advertised name for this execution.
+
+    A host tool event joins a provider EMITTED tool-call when they share a call
+    id. MiMo records that call as `actor` while the provider emitted `task`.
+    The emitted name is the one the catalog advertised. With no join, the host
+    name stands.
+    """
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else None
+    explicit: list[str] = []
+    generic: list[str] = []
+    for container in (part, ev):
+        if not isinstance(container, dict):
+            continue
+        for key in CALL_ID_KEYS:
+            val = container.get(key)
+            if isinstance(val, str) and val.strip():
+                explicit.append(val.strip())
+        val = container.get("id")
+        if isinstance(val, str) and val.strip():
+            generic.append(val.strip())
+    # An explicit call id that does not match is not a join. Do not fall
+    # through to part.id, which is the part's own id.
+    for cid in explicit or generic:
+        emitted_name = emitted.get(cid)
+        if emitted_name:
+            return emitted_name
+    return host_name
+
+
 def names_from_catalog_value(value, *, allow_empty: bool, allow_plain_dicts: bool) -> list[str] | None:
     """Tool names from a catalog list. None when the value is a call payload, not a catalog."""
     if not isinstance(value, list):
@@ -405,7 +451,7 @@ all_events = events1 + events2
 session_id = ""
 
 tools: set[str] = set()
-executed: list[str] = []
+executed_events: list[tuple[str, dict]] = []
 catalog: set[str] = set()
 catalog_inspected = False
 errors: list[str] = []
@@ -418,7 +464,7 @@ for ev in all_events:
         catalog_inspected = True
     name = tool_name(ev)
     if name and is_tool_execution(ev):
-        executed.append(name)
+        executed_events.append((name, ev))
         tools.add(name)
     elif name:
         tools.add(name)
@@ -450,8 +496,11 @@ if stderr_path.exists():
         errors="replace",
     )
 
-if note_extract_tools(Path(log_path).read_text(encoding="utf-8", errors="replace"), catalog):
+log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+if note_extract_tools(log_text, catalog):
     catalog_inspected = True
+emitted_by_id = emitted_tool_names(log_text)
+executed = [joined_tool_name(name, ev, emitted_by_id) for name, ev in executed_events]
 
 scratch_files = list(Path(work).rglob("hello.txt"))[:3]
 file_tools = {t.lower() for t in tools}
@@ -495,7 +544,8 @@ if plan_hits:
 else:
     h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
 # T7 is continuation and tool-name integrity. Headless denies plan, so the
-# integrity check that remains is a tool event whose name was not advertised.
+# integrity check that remains is an executed name that was not advertised.
+# `executed` is the provider's emitted name when the call ids match.
 guessed = sorted(
     set(executed)
     if not catalog_inspected

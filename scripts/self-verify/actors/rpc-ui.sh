@@ -58,6 +58,8 @@ event_types = []
 catalog_tools: set[str] = set()
 catalog_inspected = False
 tool_calls: list[str] = []
+tool_events: list[tuple[str, dict]] = []
+CALL_ID_KEYS = ("callID", "callId", "call_id", "toolCallId", "tool_call_id")
 deadline = time.time() + int(os.environ.get("SELF_VERIFY_RPC_TIMEOUT", "900"))
 stopping = False
 
@@ -221,6 +223,41 @@ def catalog_names(value, *, allow_plain_dicts: bool, allow_empty: bool) -> list[
     return names
 
 
+def emitted_tool_names(text: str) -> dict[str, str]:
+    """Provider `exec: EMITTED tool-call toolCallId=… toolName=…` lines, last name per id."""
+    found: dict[str, str] = {}
+    for match in re.finditer(
+        r"exec:\s*EMITTED tool-call\s+toolCallId=(\S+)\s+toolName=(\S+)",
+        text,
+    ):
+        name = match.group(2).strip()
+        if name:
+            found[match.group(1)] = name
+    return found
+
+
+def joined_tool_name(host_name: str, ev: dict, emitted: dict[str, str]) -> str:
+    """Advertised name for this execution. See json-run.sh for the join rule."""
+    part = ev.get("part") if isinstance(ev.get("part"), dict) else None
+    explicit: list[str] = []
+    generic: list[str] = []
+    for container in (part, ev):
+        if not isinstance(container, dict):
+            continue
+        for key in CALL_ID_KEYS:
+            val = container.get(key)
+            if isinstance(val, str) and val.strip():
+                explicit.append(val.strip())
+        val = container.get("id")
+        if isinstance(val, str) and val.strip():
+            generic.append(val.strip())
+    for cid in explicit or generic:
+        emitted_name = emitted.get(cid)
+        if emitted_name:
+            return emitted_name
+    return host_name
+
+
 def ingest_catalog(msg: dict) -> None:
     global catalog_inspected
     containers = [msg]
@@ -309,8 +346,12 @@ try:
         # list on some other event marks the advertised catalog inspected.
         if typ in ("tool_call", "tool", "tool_use"):
             name = msg.get("name") or msg.get("tool") or msg.get("toolName")
+            part = msg.get("part") if isinstance(msg.get("part"), dict) else None
+            if part and isinstance(part.get("tool"), str):
+                name = part.get("tool")
             if isinstance(name, str):
                 tool_calls.append(name)
+                tool_events.append((name, msg))
         else:
             ingest_catalog(msg)
         if typ == "extension_ui_request":
@@ -358,13 +399,17 @@ if plan_hits:
     h2 = {"ok": False, "evidence": f"plan-tool project-config under scratch: {listed}"}
 else:
     h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
-# T7 is continuation and tool-name integrity. A tool event whose name was
-# not in the advertised catalog is a guessed name, not an absent capability.
+# T7 is continuation and tool-name integrity. Judge the provider's emitted
+# name when the host event's call id matches an EMITTED tool-call; otherwise
+# the host name. A name absent from the advertised catalog is guessed.
+log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+emitted_by_id = emitted_tool_names(log_text)
+judged = [joined_tool_name(name, ev, emitted_by_id) for name, ev in tool_events]
 guessed = sorted(
-    set(tool_calls)
+    set(judged)
     if not catalog_inspected
-    else {name for name in tool_calls if name not in catalog_tools}
-) if tool_calls else []
+    else {name for name in judged if name not in catalog_tools}
+) if judged else []
 if guessed:
     listed = ", ".join(guessed)
     t7 = {"ok": False, "evidence": f"guessed or unadvertised tool name: {listed}"}
