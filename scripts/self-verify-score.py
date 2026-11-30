@@ -200,7 +200,8 @@ def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
     reuse_ok = second.get("requestContextReused") == "true"
     if conv_ok and ck > 0 and reset_ok and sys_ok and reuse_ok:
         return row("L3", "passed", "post-follow-up Run retained conversation + checkpoint")
-    if warm_diag and conv_ok and ck > 0 and sys_ok:
+    # A warm diagnosis confirms reuse. The guide still requires reset=false.
+    if warm_diag and conv_ok and ck > 0 and reset_ok and sys_ok:
         return row("L3", "passed", "continuity=warm with retained conversation after follow-up")
     return row(
         "L3",

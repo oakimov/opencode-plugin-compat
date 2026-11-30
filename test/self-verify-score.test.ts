@@ -241,6 +241,34 @@ describe("self-verify-score", () => {
     }
   }, TIMEOUT)
 
+  test("L3 fails when the follow-up Run has reset=true and its own warm line", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-reset-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      fs.writeFileSync(log, [
+        "outbound Run: conversation=conv-1 checkpointLen=10 reset=false systemPromptLen=0 requestContextReused=true",
+        "cache diagnosis: continuity=warm session=main",
+        "self-verify: follow-up boundary",
+        "outbound Run: conversation=conv-1 checkpointLen=20 reset=true systemPromptLen=0 requestContextReused=false",
+        "cache diagnosis: continuity=warm session=main",
+        "perModelCallCache=unavailable",
+        "",
+      ].join("\n"))
+      fs.copyFileSync(fixture("cursor", "pass").report, report)
+      const result = score([
+        "--provider", "cursor", "--host", "mimo",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).toBe(1)
+      const l3 = JSON.parse(result.stdout).rows.find((r: { id: string }) => r.id === "L3")
+      expect(l3.result).toBe("failed")
+      expect(l3.evidence).toContain("reset=true")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("L3 ignores a warm diagnosis that belongs to a later Run", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-later-"))
     try {
@@ -614,7 +642,7 @@ describe("self-verify actors", () => {
     }
   }, TIMEOUT)
 
-  test("H2 and T7 follow the scratch tree", () => {
+  test("H2 ignores the host startup directory and does not assign it to T7", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-h2-"))
     try {
       const bin = path.join(dir, "host-stub")
@@ -622,13 +650,22 @@ describe("self-verify actors", () => {
       const prompt = path.join(dir, "prompt.md")
       fs.writeFileSync(prompt, "hello\n")
 
-      function run(name: string, plant: boolean) {
+      function runJson(name: string, plant: "none" | "startup" | "plans") {
         const work = path.join(dir, name)
         const log = path.join(dir, `${name}.log`)
         const out = path.join(dir, `${name}.json`)
         fs.mkdirSync(work)
         fs.writeFileSync(log, "")
-        if (plant) fs.mkdirSync(path.join(work, ".mimocode"))
+        if (plant !== "none") {
+          const startup = path.join(work, ".mimocode")
+          fs.mkdirSync(startup)
+          fs.writeFileSync(path.join(startup, ".gitignore"), "*\n")
+          fs.writeFileSync(path.join(startup, ".cron-lock"), "")
+          if (plant === "plans") {
+            fs.mkdirSync(path.join(startup, "plans"))
+            fs.writeFileSync(path.join(startup, "plans", "plan.md"), "# plan\n")
+          }
+        }
         const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
           "--host", "mimo", "--provider", "cursor", "--work", work,
           "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
@@ -639,17 +676,39 @@ describe("self-verify actors", () => {
         return payload
       }
 
-      const clean = run("clean", false)
-      expect(clean.steps.h2.ok).toBe(true)
-      expect(clean.steps.t7.ok).toBe(true)
-      expect(clean.steps.h2.evidence).toMatch(/no host project-config/)
-      expect(clean.steps.t7.evidence).toMatch(/absence check/)
+      const startup = runJson("startup", "startup")
+      expect(startup.steps.h2.ok).toBe(true)
+      expect(startup.steps.h2.evidence).toMatch(/no plan-tool/)
+      expect(startup.steps.t7.skipped).toBe(true)
+      expect(startup.steps.t7.ok).toBeUndefined()
 
-      const dirty = run("dirty", true)
-      expect(dirty.steps.h2.ok).toBe(false)
-      expect(dirty.steps.t7.ok).toBe(false)
-      expect(dirty.steps.h2.evidence).toContain(".mimocode")
-      expect(dirty.steps.h2.evidence).not.toContain(dir)
+      const planned = runJson("plans", "plans")
+      expect(planned.steps.h2.ok).toBe(false)
+      expect(planned.steps.h2.evidence).toContain(".mimocode/plans")
+      expect(planned.steps.h2.evidence).not.toContain(dir)
+      expect(planned.steps.t7.skipped).toBe(true)
+      expect(planned.steps.t7.evidence ?? "").not.toContain(".mimocode")
+
+      const rpcWork = path.join(dir, "rpc-plans")
+      const rpcLog = path.join(dir, "rpc-plans.log")
+      const rpcOut = path.join(dir, "rpc-plans.json")
+      fs.mkdirSync(path.join(rpcWork, ".mimocode", "plans"), { recursive: true })
+      fs.writeFileSync(path.join(rpcWork, ".mimocode", ".gitignore"), "*\n")
+      fs.writeFileSync(path.join(rpcWork, ".mimocode", ".cron-lock"), "")
+      fs.writeFileSync(path.join(rpcWork, ".mimocode", "plans", "plan.md"), "# plan\n")
+      fs.writeFileSync(rpcLog, "")
+      writeExe(bin, "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"ready\"}'\nexit 0\n")
+      const rpc = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "mimo", "--provider", "cursor", "--work", rpcWork,
+        "--prompt-file", prompt, "--log", rpcLog, "--out", rpcOut, "--bin", bin,
+      ])
+      expect(rpc.status, rpc.stderr).toBe(0)
+      const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
+      expect(rpcPayload.steps.h2.ok).toBe(false)
+      expect(rpcPayload.steps.h2.evidence).toContain(".mimocode/plans")
+      expect(rpcPayload.steps.h2.evidence).not.toContain(rpcWork)
+      expect(rpcPayload.steps.t7.skipped).toBe(true)
+      expect(rpcPayload.steps.t7.evidence ?? "").not.toContain(".mimocode")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

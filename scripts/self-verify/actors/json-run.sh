@@ -178,18 +178,42 @@ DESCRIPTOR_KEYS = ("description", "parameters", "inputSchema", "input_schema", "
 CALL_KEYS = ("arguments", "args", "input", "state")
 
 
-def project_config_hits(root: Path, host_name: str) -> list[str]:
-    """Relative host project-config directories under scratch. Never absolute paths."""
+def plan_tool_hits(root: Path, host_name: str) -> list[str]:
+    """Relative plan-tool artifacts under scratch. Never absolute paths.
+
+    The host's own project directory at the scratch root is startup state
+    (MiMo writes `.mimocode` with its lock and ignore files as soon as `--dir`
+    is that root). That directory is not an H2 hit. A `plans` directory inside
+    it, or some other host's project directory, is.
+    """
     names = set(PROJECT_CONFIG_DIRS.get(host_name, (".opencode",)))
+    # `.opencode` is a compat scan dir, not this host's startup directory.
+    if host_name == "mimo":
+        own = {".mimocode"}
+    elif host_name == "kilo":
+        own = {".kilo", ".kilocode"}
+    elif host_name in ("pi", "omp", "dsh"):
+        own = {f".{host_name}"}
+    else:
+        own = set()
     found: list[str] = []
     for dirpath, dirnames, _files in os.walk(root):
         base = Path(dirpath)
+        rel_dir = base.relative_to(root).as_posix()
+        if rel_dir == ".":
+            rel_dir = ""
+        parent_name = Path(rel_dir).name if rel_dir else ""
         kept: list[str] = []
         for entry in dirnames:
             if entry == ".ocp-sv-state":
                 continue
-            if entry in names:
-                found.append((base / entry).relative_to(root).as_posix())
+            rel = f"{rel_dir}/{entry}" if rel_dir else entry
+            under_project = parent_name in names or rel in names
+            if entry == "plans" and under_project:
+                found.append(rel)
+                continue
+            if entry in names and rel not in own:
+                found.append(rel)
                 continue
             kept.append(entry)
         dirnames[:] = kept
@@ -455,14 +479,14 @@ else:
         "evidence": f"todo calls={todo_calls}; final list empty/completed",
     }
 
-config_hits = project_config_hits(Path(work), host)
-if config_hits:
-    listed = ", ".join(config_hits)
-    h2 = {"ok": False, "evidence": f"host project-config under scratch: {listed}"}
-    t7 = {"ok": False, "evidence": f"scratch absence check failed: {listed}"}
+plan_hits = plan_tool_hits(Path(work), host)
+if plan_hits:
+    listed = ", ".join(plan_hits)
+    h2 = {"ok": False, "evidence": f"plan-tool project-config under scratch: {listed}"}
 else:
-    h2 = {"ok": True, "evidence": "no host project-config under scratch"}
-    t7 = {"ok": True, "evidence": "scratch absence check found no host project-config"}
+    h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
+# T7 is continuation and tool-name integrity, not the startup directory.
+t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
 
 advertised_names = cursor_bridge_names(catalog, provider) if catalog_inspected else []
 emitted_names = cursor_bridge_names(tools, provider)

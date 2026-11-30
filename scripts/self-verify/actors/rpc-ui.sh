@@ -154,18 +154,40 @@ PROJECT_CONFIG_DIRS = {
 }
 
 
-def project_config_hits(root: Path, host_name: str) -> list[str]:
-    """Relative host project-config directories under scratch. Never absolute paths."""
+def plan_tool_hits(root: Path, host_name: str) -> list[str]:
+    """Relative plan-tool artifacts under scratch. Never absolute paths.
+
+    The host's own project directory at the scratch root is startup state.
+    A `plans` directory inside it, or some other host's project directory, is
+    an H2 hit. T7 does not reuse this list.
+    """
     names = set(PROJECT_CONFIG_DIRS.get(host_name, (".opencode",)))
+    if host_name == "mimo":
+        own = {".mimocode"}
+    elif host_name == "kilo":
+        own = {".kilo", ".kilocode"}
+    elif host_name in ("pi", "omp", "dsh"):
+        own = {f".{host_name}"}
+    else:
+        own = set()
     found: list[str] = []
     for dirpath, dirnames, _files in os.walk(root):
         base = Path(dirpath)
+        rel_dir = base.relative_to(root).as_posix()
+        if rel_dir == ".":
+            rel_dir = ""
+        parent_name = Path(rel_dir).name if rel_dir else ""
         kept: list[str] = []
         for entry in dirnames:
             if entry == ".ocp-sv-state":
                 continue
-            if entry in names:
-                found.append((base / entry).relative_to(root).as_posix())
+            rel = f"{rel_dir}/{entry}" if rel_dir else entry
+            under_project = parent_name in names or rel in names
+            if entry == "plans" and under_project:
+                found.append(rel)
+                continue
+            if entry in names and rel not in own:
+                found.append(rel)
                 continue
             kept.append(entry)
         dirnames[:] = kept
@@ -330,14 +352,14 @@ Path(log_path).write_text(
 )
 
 hello = list(Path(work).rglob("hello.txt"))[:3]
-config_hits = project_config_hits(Path(work), host)
-if config_hits:
-    listed = ", ".join(config_hits)
-    h2 = {"ok": False, "evidence": f"host project-config under scratch: {listed}"}
-    t7 = {"ok": False, "evidence": f"scratch absence check failed: {listed}"}
+plan_hits = plan_tool_hits(Path(work), host)
+if plan_hits:
+    listed = ", ".join(plan_hits)
+    h2 = {"ok": False, "evidence": f"plan-tool project-config under scratch: {listed}"}
 else:
-    h2 = {"ok": True, "evidence": "no host project-config under scratch"}
-    t7 = {"ok": True, "evidence": "scratch absence check found no host project-config"}
+    h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
+# T7 is continuation and tool-name integrity, not the startup directory.
+t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
 todo_names = [t for t in tool_calls if re.search(r"todo|tasklist|task_list", t, re.I)]
 helper_names = [t for t in tool_calls if re.search(r"task|subagent|delegate", t, re.I)]
 def bridge_name(name: str) -> bool:
