@@ -642,6 +642,76 @@ describe("self-verify actors", () => {
     }
   }, TIMEOUT)
 
+  test("an unadvertised tool event fails T7 and P3", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-t7-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      writeExe(bin, "#!/bin/sh\nif [ -n \"$STUB_STDOUT\" ]; then printf '%s\\n' \"$STUB_STDOUT\"; fi\nexit 0\n")
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+
+      function runJson(name: string, stdout: string, logText: string) {
+        const work = path.join(dir, name)
+        const log = path.join(dir, `${name}.log`)
+        const out = path.join(dir, `${name}.json`)
+        fs.mkdirSync(work)
+        fs.writeFileSync(log, logText)
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+          "--host", "mimo", "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_STDOUT: stdout })
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(fs.readFileSync(out, "utf8"))
+      }
+
+      const guessed = runJson(
+        "guessed",
+        JSON.stringify({ type: "tool_use", name: "not_a_host_tool" }),
+        "",
+      )
+      expect(guessed.tools.seen).toContain("not_a_host_tool")
+      expect(guessed.steps.t7.ok).toBe(false)
+      expect(guessed.steps.t7.evidence).toContain("not_a_host_tool")
+      expect(guessed.steps.p3.ok).toBe(false)
+      expect(guessed.steps.p3.evidence).toContain("not_a_host_tool")
+
+      const advertised = runJson(
+        "advertised",
+        JSON.stringify({ type: "tool_use", part: { type: "tool", tool: "bash" } }),
+        "extractTools: 21 incoming → 21 advertised tools=abc [bash,read,write]\n",
+      )
+      expect(advertised.steps.t7.skipped).toBe(true)
+      expect(advertised.steps.p3.ok).toBe(true)
+
+      const outside = runJson(
+        "outside",
+        JSON.stringify({ type: "tool_use", name: "not_a_host_tool" }),
+        "extractTools: read,bash\n",
+      )
+      expect(outside.steps.t7.ok).toBe(false)
+      expect(outside.steps.p3.ok).toBe(false)
+      expect(outside.steps.t7.evidence).toContain("not_a_host_tool")
+
+      const rpcWork = path.join(dir, "rpc")
+      const rpcLog = path.join(dir, "rpc.log")
+      const rpcOut = path.join(dir, "rpc.json")
+      fs.mkdirSync(rpcWork)
+      fs.writeFileSync(rpcLog, "")
+      const rpc = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "omp", "--provider", "cursor", "--work", rpcWork,
+        "--prompt-file", prompt, "--log", rpcLog, "--out", rpcOut, "--bin", bin,
+      ], { STUB_STDOUT: JSON.stringify({ type: "tool_call", name: "not_a_host_tool" }) })
+      expect(rpc.status, rpc.stderr).toBe(0)
+      const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
+      expect(rpcPayload.tools.seen).toContain("not_a_host_tool")
+      expect(rpcPayload.steps.t7.ok).toBe(false)
+      expect(rpcPayload.steps.t7.evidence).toContain("not_a_host_tool")
+      expect(rpcPayload.steps.p3.ok).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("H2 ignores the host startup directory and does not assign it to T7", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-h2-"))
     try {

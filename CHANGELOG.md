@@ -18,6 +18,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 - Host self-verify actors start the host (the model flag is no longer dropped), score warm continuity and `systemPromptLen` only on the follow-up Run, pass Devin bridge rows only after a real catalog read, omit scratch paths from reports, fail a tool-less run that emitted a host tool, and check the scratch tree before passing H2 and T7. The ACP fallback receives the run flags. Live runs still need `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1`.
 - Host self-verify JSON runs use the approval flag that host's CLI accepts (MiMo `--dangerously-skip-permissions`, Kilo `--auto`) and stop the host process group when the actor is cancelled. An RPC confirm is a plan review only when the dialog is a plan or mode prompt, and a host exit caused by the actor's own signal no longer passes the schema row. L3 uses only the follow-up Run's own cache diagnosis.
 - Host self-verify no longer fails H2 or T7 because the host created its own startup directory in the scratch project. H2 fails only for a plan-tool artifact, and a warm follow-up Run still has to have `reset=false`.
+- Host self-verify fails T7 and P3 when an emitted tool name was not in the advertised catalog.
 
 - Isolated review checks detect each newly introduced boundary violation, even in files with an inherited violation. Moving an inherited violation to a different line keeps its classification.
 

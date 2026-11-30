@@ -358,8 +358,23 @@ if plan_hits:
     h2 = {"ok": False, "evidence": f"plan-tool project-config under scratch: {listed}"}
 else:
     h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
-# T7 is continuation and tool-name integrity, not the startup directory.
-t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+# T7 is continuation and tool-name integrity. A tool event whose name was
+# not in the advertised catalog is a guessed name, not an absent capability.
+guessed = sorted(
+    set(tool_calls)
+    if not catalog_inspected
+    else {name for name in tool_calls if name not in catalog_tools}
+) if tool_calls else []
+if guessed:
+    listed = ", ".join(guessed)
+    t7 = {"ok": False, "evidence": f"guessed or unadvertised tool name: {listed}"}
+    p3 = {"ok": False, "evidence": f"emitted tool not in advertised catalog: {listed}"}
+elif tool_calls and catalog_inspected:
+    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+    p3 = {"ok": True, "evidence": "emitted tools belong to the advertised catalog"}
+else:
+    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+    p3 = {"ok": False, "evidence": "no tool calls to validate"}
 todo_names = [t for t in tool_calls if re.search(r"todo|tasklist|task_list", t, re.I)]
 helper_names = [t for t in tool_calls if re.search(r"task|subagent|delegate", t, re.I)]
 def bridge_name(name: str) -> bool:
@@ -446,10 +461,7 @@ payload = {
             if any(p.get("outcome") == "declined" for p in plan_outcomes)
             else {"skipped": True, "evidence": "no decline observed"}
         ),
-        "p3": {
-            "ok": bool(tool_calls),
-            "evidence": "rpc tool calls recorded" if tool_calls else "no tool calls to validate",
-        },
+        "p3": p3,
         "h1": {
             "ok": bool(hello),
             "evidence": "scratch hello present" if hello else "no scratch artifact; cannot assert checkout safety",

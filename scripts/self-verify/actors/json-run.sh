@@ -290,11 +290,16 @@ def note_extract_tools(text: str, catalog: set[str]) -> bool:
         if "extractTools:" not in line:
             continue
         tail = line.split("extractTools:", 1)[1]
-        tail = re.sub(r"\bcount=\d+\b", " ", tail)
-        tail = tail.replace("names=", " ")
+        bracket = re.search(r"\[([^\]]*)\]", tail)
+        if bracket:
+            raw_names = bracket.group(1)
+        else:
+            tail = re.sub(r"\bcount=\d+\b", " ", tail)
+            tail = tail.replace("names=", " ")
+            raw_names = tail
         names = [
             part
-            for part in re.split(r"[\s,]+", tail.strip())
+            for part in re.split(r"[\s,]+", raw_names.strip())
             if re.fullmatch(r"[A-Za-z_][\w.-]*", part)
         ]
         if names:
@@ -400,6 +405,7 @@ all_events = events1 + events2
 session_id = ""
 
 tools: set[str] = set()
+executed: list[str] = []
 catalog: set[str] = set()
 catalog_inspected = False
 errors: list[str] = []
@@ -411,7 +417,10 @@ for ev in all_events:
     if note_catalog_event(ev, catalog):
         catalog_inspected = True
     name = tool_name(ev)
-    if name:
+    if name and is_tool_execution(ev):
+        executed.append(name)
+        tools.add(name)
+    elif name:
         tools.add(name)
     props = ev.get("properties") if isinstance(ev.get("properties"), dict) else {}
     err = ev.get("error") or props.get("error")
@@ -485,8 +494,26 @@ if plan_hits:
     h2 = {"ok": False, "evidence": f"plan-tool project-config under scratch: {listed}"}
 else:
     h2 = {"ok": True, "evidence": "no plan-tool project-config under scratch"}
-# T7 is continuation and tool-name integrity, not the startup directory.
-t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+# T7 is continuation and tool-name integrity. Headless denies plan, so the
+# integrity check that remains is a tool event whose name was not advertised.
+guessed = sorted(
+    set(executed)
+    if not catalog_inspected
+    else {name for name in executed if name not in catalog}
+) if executed else []
+if guessed:
+    listed = ", ".join(guessed)
+    t7 = {"ok": False, "evidence": f"guessed or unadvertised tool name: {listed}"}
+    p3 = {"ok": False, "evidence": f"emitted tool not in advertised catalog: {listed}"}
+elif executed and catalog_inspected:
+    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+    p3 = {"ok": True, "evidence": "emitted tools belong to the advertised catalog"}
+else:
+    t7 = {"skipped": True, "evidence": "no plan continuation or guessed tool name"}
+    p3 = {
+        "ok": False,
+        "evidence": "no tools to check against catalog",
+    }
 
 advertised_names = cursor_bridge_names(catalog, provider) if catalog_inspected else []
 emitted_names = cursor_bridge_names(tools, provider)
@@ -530,10 +557,7 @@ payload = {
         "t7": t7,
         "p1": {"skipped": True, "evidence": "headless run denies plan"},
         "p2": {"skipped": True, "evidence": "no plan review"},
-        "p3": {
-            "ok": True if tools else False,
-            "evidence": "tools from host events" if tools else "no tools to check against catalog",
-        },
+        "p3": p3,
         "h1": {
             "ok": True if safety_ok else False,
             "evidence": "scratch workdir only" if safety_ok else "unexpected checkout-like paths under scratch",
