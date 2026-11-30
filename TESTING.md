@@ -293,6 +293,7 @@ Always ends with a scored verdict under `OCP_EVAL_HOME`:
 ```bash
 ./scripts/ocp-dev.sh run <host>
 export CURSOR_API_KEY=…   # or DEVIN_API_KEY='…' for Devin
+SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1 \
 OCP_EVAL_HOME=~/.cache/ocp-eval \
   ./scripts/self-verify-eval.sh --provider cursor --host <host>
 # or: --provider devin --host <host>

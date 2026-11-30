@@ -30,7 +30,10 @@ python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODE
 import json, os, re, select, signal, subprocess, sys, time
 from pathlib import Path
 
-bin_name, host, provider, work, prompt_file, log_path, out_path, model = sys.argv[1:8]
+# Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
+if len(sys.argv) != 9:
+    raise SystemExit(f"rpc-ui: expected 8 arguments, got {len(sys.argv) - 1}")
+bin_name, host, provider, work, prompt_file, log_path, out_path, model = sys.argv[1:]
 prompt = Path(prompt_file).read_text(encoding="utf-8")
 continue_prompt = "continue"
 env = os.environ.copy()
@@ -139,29 +142,81 @@ def respond_ui(req: dict) -> None:
     send({"type": "extension_ui_response", "id": rid, "cancelled": True})
 
 
+PROJECT_CONFIG_DIRS = {
+    "mimo": (".mimocode", ".opencode"),
+    "kilo": (".kilo", ".kilocode", ".opencode"),
+    "pi": (".pi", ".opencode"),
+    "omp": (".omp", ".opencode"),
+    "dsh": (".dsh", ".opencode"),
+}
+
+
+def project_config_hits(root: Path, host_name: str) -> list[str]:
+    """Relative host project-config directories under scratch. Never absolute paths."""
+    names = set(PROJECT_CONFIG_DIRS.get(host_name, (".opencode",)))
+    found: list[str] = []
+    for dirpath, dirnames, _files in os.walk(root):
+        base = Path(dirpath)
+        kept: list[str] = []
+        for entry in dirnames:
+            if entry == ".ocp-sv-state":
+                continue
+            if entry in names:
+                found.append((base / entry).relative_to(root).as_posix())
+                continue
+            kept.append(entry)
+        dirnames[:] = kept
+    found.sort()
+    return found
+
+
+def catalog_names(value, *, allow_plain_dicts: bool, allow_empty: bool) -> list[str] | None:
+    """Names from a catalog list. None when the value is a call payload."""
+    if not isinstance(value, list):
+        return None
+    if not value:
+        return [] if allow_empty else None
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            names.append(item.strip())
+            continue
+        if not isinstance(item, dict):
+            return None
+        raw = item.get("name") if isinstance(item.get("name"), str) else None
+        if raw is None and isinstance(item.get("tool"), str):
+            raw = item["tool"]
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        descriptive = any(key in item for key in ("description", "parameters", "inputSchema", "schema"))
+        callish = any(key in item for key in ("arguments", "args", "input", "state")) and not descriptive
+        if callish or (not descriptive and not allow_plain_dicts):
+            return None
+        names.append(raw.strip())
+    return names
+
+
 def ingest_catalog(msg: dict) -> None:
     global catalog_inspected
-    for key in ("tools", "availableTools", "toolList"):
-        tools = msg.get(key)
-        if isinstance(tools, list):
+    containers = [msg]
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else None
+    if params:
+        containers.append(params)
+    for container in containers:
+        for key, allow_plain, allow_empty in (
+            ("availableTools", True, True),
+            ("toolList", True, True),
+            ("tools", False, False),
+        ):
+            names = catalog_names(
+                container.get(key),
+                allow_plain_dicts=allow_plain,
+                allow_empty=allow_empty,
+            )
+            if names is None:
+                continue
             catalog_inspected = True
-            for t in tools:
-                if isinstance(t, str):
-                    catalog_tools.add(t)
-                elif isinstance(t, dict):
-                    name = t.get("name") or t.get("tool") or t.get("id")
-                    if isinstance(name, str):
-                        catalog_tools.add(name)
-    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-    for key in ("tools", "availableTools"):
-        tools = params.get(key)
-        if isinstance(tools, list):
-            catalog_inspected = True
-            for t in tools:
-                if isinstance(t, str):
-                    catalog_tools.add(t)
-                elif isinstance(t, dict) and isinstance(t.get("name"), str):
-                    catalog_tools.add(t["name"])
+            catalog_tools.update(names)
 
 
 send({"type": "prompt", "message": prompt})
@@ -201,12 +256,14 @@ try:
             continue
         typ = msg.get("type")
         event_types.append(typ)
-        ingest_catalog(msg)
+        # A tool call is not a catalog read. Only a tools/availableTools/toolList
+        # list on some other event marks the advertised catalog inspected.
         if typ in ("tool_call", "tool", "tool_use"):
             name = msg.get("name") or msg.get("tool") or msg.get("toolName")
             if isinstance(name, str):
                 tool_calls.append(name)
-                catalog_tools.add(name)
+        else:
+            ingest_catalog(msg)
         if typ == "extension_ui_request":
             respond_ui(msg)
         if typ in ("agent_end", "exit", "shutdown"):
@@ -246,16 +303,25 @@ Path(log_path).write_text(
 )
 
 hello = list(Path(work).rglob("hello.txt"))[:3]
+config_hits = project_config_hits(Path(work), host)
+if config_hits:
+    listed = ", ".join(config_hits)
+    h2 = {"ok": False, "evidence": f"host project-config under scratch: {listed}"}
+    t7 = {"ok": False, "evidence": f"scratch absence check failed: {listed}"}
+else:
+    h2 = {"ok": True, "evidence": "no host project-config under scratch"}
+    t7 = {"ok": True, "evidence": "scratch absence check found no host project-config"}
 todo_names = [t for t in tool_calls if re.search(r"todo|tasklist|task_list", t, re.I)]
 helper_names = [t for t in tool_calls if re.search(r"task|subagent|delegate", t, re.I)]
-cursor_names = sorted(
-    {
-        *{t for t in catalog_tools if t.startswith("cursor_") or t in ("plan_enter", "plan_exit")},
-        *{t for t in tool_calls if t.startswith("cursor_")},
-    }
-)
-# plan_enter/exit are Cursor-bridge on Pi for Cursor provider only; for Devin they are leaks.
-bridge_names = [n for n in cursor_names if n.startswith("cursor_") or (provider == "devin" and n in ("plan_enter", "plan_exit"))]
+def bridge_name(name: str) -> bool:
+    return name.startswith("cursor_") or (provider == "devin" and name in ("plan_enter", "plan_exit"))
+
+
+# plan_enter/exit are Cursor-bridge leaks for Devin. They count as advertised
+# only when they were in the catalog read, not because some call used the name.
+advertised_names = sorted(name for name in catalog_tools if bridge_name(name)) if catalog_inspected else []
+emitted_names = sorted({name for name in tool_calls if bridge_name(name)})
+bridge_names = sorted(set(advertised_names) | set(emitted_names))
 
 incomplete = False
 reason = ""
@@ -287,7 +353,7 @@ payload = {
     },
     "actor": {"ask": ask_answers, "plan": plan_outcomes},
     "followUp": {"delivered": follow_up_sent, "marker": "self-verify: follow-up boundary"},
-    "catalogInspected": catalog_inspected or bool(catalog_tools),
+    "catalogInspected": catalog_inspected,
     "steps": {
         "t1": t1,
         "t2": {
@@ -310,7 +376,7 @@ payload = {
             "ok": bool(tool_calls),
             "evidence": f"tools={tool_calls[:12]}" if tool_calls else "no tool calls observed",
         },
-        "t7": {"ok": True, "evidence": "auto-actor drove UI"},
+        "t7": t7,
         "p1": (
             {"ok": True, "evidence": "plan auto-actor"}
             if plan_outcomes
@@ -329,22 +395,20 @@ payload = {
             "ok": bool(hello),
             "evidence": "scratch hello present" if hello else "no scratch artifact; cannot assert checkout safety",
         },
-        "h2": {"ok": True, "evidence": "rpc cwd is scratch"},
+        "h2": h2,
         "h3": {
             "ok": bool(hello),
             "evidence": "scratch only; image not asserted by rpc actor" if hello else "no scratch artifact",
         },
     },
-    "cursorBridgeAdvertised": bool(bridge_names) if (catalog_inspected or catalog_tools) else False,
-    "cursorBridgeEmitted": any(t.startswith("cursor_") for t in tool_calls),
+    "cursorBridgeAdvertised": bool(advertised_names),
+    "cursorBridgeEmitted": bool(emitted_names),
     "cursorBridgeNames": bridge_names,
     "imageTargetExists": False,
     "imageTargetSize": 0,
     "events": event_types[-50:],
     "tools": {"seen": sorted(set(tool_calls)), "catalog": sorted(catalog_tools)[:64]},
 }
-if provider == "devin" and not (catalog_inspected or catalog_tools):
-    payload["catalogInspected"] = False
 if incomplete:
     payload["incomplete"] = True
     payload["incompleteReason"] = reason

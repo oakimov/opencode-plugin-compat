@@ -138,6 +138,29 @@ def split_runs_at_follow_up(log: str) -> tuple[list[dict], list[dict], bool]:
     return before, after, seen_marker
 
 
+def follow_up_diagnosis(log: str) -> str | None:
+    """Cache diagnosis that closes the first outbound Run after the follow-up marker.
+
+    A Run's diagnosis is the first `cache diagnosis:` line after that Run.
+    A warm line before the marker, or on a later helper Run, is not this Run.
+    """
+    seen_marker = False
+    seen_run = False
+    for line in log.splitlines():
+        if FOLLOW_UP_MARKER in line:
+            seen_marker = True
+            continue
+        if not seen_marker:
+            continue
+        if not seen_run:
+            if "outbound Run:" in line:
+                seen_run = True
+            continue
+        if "cache diagnosis:" in line:
+            return line
+    return None
+
+
 def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
     report = report or {}
     before, after, seen_marker = split_runs_at_follow_up(log)
@@ -155,19 +178,12 @@ def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
             f"need outbound Run before and after follow-up; before={len(before)} after={len(after)}",
         )
     first, second = before[-1], after[0]
-    warm_after = bool(
-        re.search(
-            rf"{re.escape(FOLLOW_UP_MARKER)}[\s\S]*?cache diagnosis:.*continuity=warm",
-            log,
-        )
-    )
-    warm_diag = warm_after or (
-        bool(re.search(r"cache diagnosis:.*continuity=warm", log)) and seen_marker
-    )
+    diag = follow_up_diagnosis(log)
+    warm_diag = bool(diag and re.search(r"continuity=warm\b", diag))
     if provider == "devin":
         same = first.get("conversation") and first.get("conversation") == second.get("conversation")
         reused = second.get("checkpointLen", "0") not in ("0", "", None)
-        prefix = "prefixHash=" in log and warm_diag
+        prefix = bool(diag and "prefixHash=" in diag and warm_diag)
         if warm_diag or (same and reused) or prefix:
             return row("L3", "passed", "warm continuity on post-follow-up Run")
         return row("L3", "failed", "no warm continuity after follow-up boundary")
@@ -177,11 +193,12 @@ def score_l3(provider: str, log: str, report: dict | None = None) -> dict:
     except ValueError:
         ck = 0
     reset_ok = second.get("reset") == "false"
-    sys_ok = second.get("systemPromptLen") in ("0", None) or second.get("systemPromptLen") == "0"
+    # Missing is not zero. Only an explicit 0 means the cached system prompt was reused.
+    sys_ok = second.get("systemPromptLen") == "0"
     reuse_ok = second.get("requestContextReused") == "true"
     if conv_ok and ck > 0 and reset_ok and sys_ok and reuse_ok:
         return row("L3", "passed", "post-follow-up Run retained conversation + checkpoint")
-    if warm_diag and conv_ok and ck > 0:
+    if warm_diag and conv_ok and ck > 0 and sys_ok:
         return row("L3", "passed", "continuity=warm with retained conversation after follow-up")
     return row(
         "L3",
@@ -210,7 +227,11 @@ def score_l5(log: str, report: dict) -> dict:
     if s and s.get("skipped"):
         return row("L5", "skipped", str(s.get("evidence") or "skipped"))
     caps = report.get("capabilities") or {}
-    if not caps.get("helper") and "EMITTED tool-call" not in log:
+    emitted = "EMITTED tool-call" in log
+    if not caps.get("helper"):
+        # An emission with no helper is a tool-less host tool call, not a pass.
+        if emitted:
+            return row("L5", "failed", "tool-less run emitted a host tool-call")
         return row("L5", "skipped", "no tool-less helper observed")
     return row("L5", "passed", "no tool-less host tool execution observed")
 
@@ -278,8 +299,8 @@ def score_cursor_plan(report: dict, log: str, caps: dict) -> list[dict]:
 
 
 def score_devin_bridge(report: dict, log: str) -> list[dict]:
-    # Refuse silent pass when the actor never inspected the advertised catalog.
-    if report.get("catalogInspected") is False:
+    # Pass only after a real catalog read. Missing is not the same as inspected.
+    if report.get("catalogInspected") is not True:
         return [
             row("P1", "blocked", "advertised catalog not inspected; cannot prove no Cursor bridge"),
             row("P2", "blocked", "advertised catalog not inspected"),

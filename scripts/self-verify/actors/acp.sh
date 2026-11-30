@@ -4,6 +4,9 @@
 set -euo pipefail
 
 OUT=""
+# Keep the original flags. The loop only discovers --out; the client must
+# still see host, work, prompt, log, and bin.
+ARGS=("$@")
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -19,4 +22,4 @@ fi
 
 # Operator-supplied ACP client must write actor JSON to --out semantics via env.
 export SELF_VERIFY_ACTOR_OUT="$OUT"
-exec "$SELF_VERIFY_ACP_BIN" "$@"
+exec "$SELF_VERIFY_ACP_BIN" "${ARGS[@]}"

@@ -15,6 +15,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 ### Fixed
 
 - Host self-verify scoring no longer invents todo/file/safety passes, accepts skipped rows that became required through `requiredWhenPresent`, or scores L3 from the first two Run lines without a follow-up boundary; Devin P1/P2 stay blocked until the advertised catalog is inspected; clone actors keep session ids in memory only; Pi/OMP RPC actors select `--model`, own a process group, and stop it on cancellation.
+- Host self-verify actors start the host (the model flag is no longer dropped), score warm continuity and `systemPromptLen` only on the follow-up Run, pass Devin bridge rows only after a real catalog read, omit scratch paths from reports, fail a tool-less run that emitted a host tool, and check the scratch tree before passing H2 and T7. The ACP fallback receives the run flags. Live runs still need `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1`.
 
 - Isolated review checks detect each newly introduced boundary violation, even in files with an inherited violation. Moving an inherited violation to a different line keeps its classification.
 

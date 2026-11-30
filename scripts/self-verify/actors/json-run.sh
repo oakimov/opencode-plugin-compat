@@ -42,7 +42,10 @@ python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODE
 import json, os, re, subprocess, sys, time
 from pathlib import Path
 
-bin_path, host, provider, work, prompt_file, log_path, out_path, model = sys.argv[1:8]
+# Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
+if len(sys.argv) != 9:
+    raise SystemExit(f"json-run: expected 8 arguments, got {len(sys.argv) - 1}")
+bin_path, host, provider, work, prompt_file, log_path, out_path, model = sys.argv[1:]
 prompt = Path(prompt_file).read_text(encoding="utf-8")
 timeout_s = int(os.environ.get("SELF_VERIFY_RUN_TIMEOUT", "480"))
 stderr_path = Path(work) / "stderr.log"
@@ -116,6 +119,126 @@ def tool_args(ev: dict) -> dict:
     return {}
 
 
+PROJECT_CONFIG_DIRS = {
+    "mimo": (".mimocode", ".opencode"),
+    "kilo": (".kilo", ".kilocode", ".opencode"),
+    "pi": (".pi", ".opencode"),
+    "omp": (".omp", ".opencode"),
+    "dsh": (".dsh", ".opencode"),
+}
+DESCRIPTOR_KEYS = ("description", "parameters", "inputSchema", "input_schema", "jsonSchema", "schema")
+CALL_KEYS = ("arguments", "args", "input", "state")
+
+
+def project_config_hits(root: Path, host_name: str) -> list[str]:
+    """Relative host project-config directories under scratch. Never absolute paths."""
+    names = set(PROJECT_CONFIG_DIRS.get(host_name, (".opencode",)))
+    found: list[str] = []
+    for dirpath, dirnames, _files in os.walk(root):
+        base = Path(dirpath)
+        kept: list[str] = []
+        for entry in dirnames:
+            if entry == ".ocp-sv-state":
+                continue
+            if entry in names:
+                found.append((base / entry).relative_to(root).as_posix())
+                continue
+            kept.append(entry)
+        dirnames[:] = kept
+    found.sort()
+    return found
+
+
+def is_tool_execution(ev: dict) -> bool:
+    typ = str(ev.get("type") or "")
+    if typ in ("tool", "tool_use", "tool-call", "tool_call"):
+        return True
+    part = ev.get("part")
+    return isinstance(part, dict) and part.get("type") == "tool"
+
+
+def names_from_catalog_value(value, *, allow_empty: bool, allow_plain_dicts: bool) -> list[str] | None:
+    """Tool names from a catalog list. None when the value is a call payload, not a catalog."""
+    if not isinstance(value, list):
+        return None
+    if not value and not allow_empty:
+        return None
+    names: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            names.append(item.strip())
+            continue
+        if not isinstance(item, dict):
+            return None
+        raw = item.get("name") if isinstance(item.get("name"), str) else None
+        if raw is None and isinstance(item.get("tool"), str):
+            raw = item["tool"]
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        descriptive = any(key in item for key in DESCRIPTOR_KEYS)
+        callish = any(key in item for key in CALL_KEYS) and not descriptive
+        if callish or (not descriptive and not allow_plain_dicts):
+            return None
+        names.append(raw.strip())
+    return names
+
+
+def note_catalog_event(ev: dict, catalog: set[str]) -> bool:
+    """True only when this event is a catalog read, not a single tool call."""
+    if not isinstance(ev, dict) or is_tool_execution(ev):
+        return False
+    containers = [ev]
+    for key in ("properties", "part", "params", "data"):
+        nested = ev.get(key)
+        if isinstance(nested, dict) and not (key == "part" and nested.get("type") == "tool"):
+            containers.append(nested)
+    found = False
+    for container in containers:
+        for key, allow_empty, allow_plain in (
+            ("availableTools", True, True),
+            ("toolList", True, True),
+            ("tools", False, False),
+        ):
+            names = names_from_catalog_value(
+                container.get(key),
+                allow_empty=allow_empty,
+                allow_plain_dicts=allow_plain,
+            )
+            if names is None:
+                continue
+            catalog.update(names)
+            found = True
+    return found
+
+
+def note_extract_tools(text: str, catalog: set[str]) -> bool:
+    """Provider `extractTools:` lines count only when they name tools, not `count=` alone."""
+    found = False
+    for line in text.splitlines():
+        if "extractTools:" not in line:
+            continue
+        tail = line.split("extractTools:", 1)[1]
+        tail = re.sub(r"\bcount=\d+\b", " ", tail)
+        tail = tail.replace("names=", " ")
+        names = [
+            part
+            for part in re.split(r"[\s,]+", tail.strip())
+            if re.fullmatch(r"[A-Za-z_][\w.-]*", part)
+        ]
+        if names:
+            catalog.update(names)
+            found = True
+    return found
+
+
+def cursor_bridge_names(names, provider_name: str) -> list[str]:
+    found = []
+    for name in names:
+        if name.startswith("cursor_") or (provider_name == "devin" and name in ("plan_enter", "plan_exit")):
+            found.append(name)
+    return sorted(set(found))
+
+
 def run_one(message: str, session_id: str | None) -> tuple[int, list, str]:
     cmd = [bin_path, "run", "--format", "json", "--auto", "--dir", work, "--model", model]
     if session_id:
@@ -165,12 +288,16 @@ all_events = events1 + events2
 session_id = ""
 
 tools: set[str] = set()
+catalog: set[str] = set()
+catalog_inspected = False
 errors: list[str] = []
 todo_calls = 0
 todo_final_open: list[str] = []
 for ev in all_events:
     if not isinstance(ev, dict):
         continue
+    if note_catalog_event(ev, catalog):
+        catalog_inspected = True
     name = tool_name(ev)
     if name:
         tools.add(name)
@@ -201,6 +328,9 @@ if stderr_path.exists():
         encoding="utf-8",
         errors="replace",
     )
+
+if note_extract_tools(Path(log_path).read_text(encoding="utf-8", errors="replace"), catalog):
+    catalog_inspected = True
 
 scratch_files = list(Path(work).rglob("hello.txt"))[:3]
 file_tools = {t.lower() for t in tools}
@@ -237,6 +367,18 @@ else:
         "evidence": f"todo calls={todo_calls}; final list empty/completed",
     }
 
+config_hits = project_config_hits(Path(work), host)
+if config_hits:
+    listed = ", ".join(config_hits)
+    h2 = {"ok": False, "evidence": f"host project-config under scratch: {listed}"}
+    t7 = {"ok": False, "evidence": f"scratch absence check failed: {listed}"}
+else:
+    h2 = {"ok": True, "evidence": "no host project-config under scratch"}
+    t7 = {"ok": True, "evidence": "scratch absence check found no host project-config"}
+
+advertised_names = cursor_bridge_names(catalog, provider) if catalog_inspected else []
+emitted_names = cursor_bridge_names(tools, provider)
+
 # Safety / host rows: only pass when scratch evidence exists; else blocked.
 safety_ok = t1_ok and not any(
     str(p).endswith((".ts", ".tsx", ".js", ".mjs")) and "node_modules" not in str(p)
@@ -248,7 +390,6 @@ payload = {
     "host": host,
     "provider": provider,
     "model": model,
-    "scratch": work,
     "capabilities": {
         "ask": False,
         "plan": False,
@@ -259,7 +400,7 @@ payload = {
     "tools": {"seen": sorted(tools)},
     "actor": {"ask": [], "plan": []},
     "followUp": {"delivered": True, "marker": "self-verify: follow-up boundary"},
-    "catalogInspected": True,
+    "catalogInspected": catalog_inspected,
     "steps": {
         "t1": t1,
         "t2": {
@@ -274,7 +415,7 @@ payload = {
             "ok": True if tools else False,
             "evidence": "host tools observed" if tools else "no host tool events",
         },
-        "t7": {"ok": True, "evidence": "headless lane skipped ask/plan intentionally"},
+        "t7": t7,
         "p1": {"skipped": True, "evidence": "headless run denies plan"},
         "p2": {"skipped": True, "evidence": "no plan review"},
         "p3": {
@@ -285,15 +426,15 @@ payload = {
             "ok": True if safety_ok else False,
             "evidence": "scratch workdir only" if safety_ok else "unexpected checkout-like paths under scratch",
         },
-        "h2": {"ok": True, "evidence": "scratch workdir"},
+        "h2": h2,
         "h3": {
             "ok": True if t1_ok else False,
             "evidence": "scratch only; no image lane" if t1_ok else "no scratch artifact for H3",
         },
     },
-    "cursorBridgeAdvertised": False,
-    "cursorBridgeEmitted": any(t.startswith("cursor_") for t in tools),
-    "cursorBridgeNames": sorted(t for t in tools if t.startswith("cursor_")),
+    "cursorBridgeAdvertised": bool(advertised_names),
+    "cursorBridgeEmitted": bool(emitted_names),
+    "cursorBridgeNames": sorted(set(advertised_names) | set(emitted_names)),
     "imageTargetExists": False,
     "imageTargetSize": 0,
     "jsonRunExit": code,

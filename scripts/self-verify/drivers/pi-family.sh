@@ -52,12 +52,11 @@ fi
 python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" "$WORK" <<'PY'
 import json, sys
 from pathlib import Path
-report_path, host, provider, actor_path, work = sys.argv[1:6]
+report_path, host, provider, actor_path, _work = sys.argv[1:6]
 actor = json.loads(Path(actor_path).read_text(encoding="utf-8"))
 payload = {
     "host": host,
     "provider": provider,
-    "scratch": work,
     "model": actor.get("model"),
     "capabilities": actor.get("capabilities") or {
         "ask": True, "plan": provider == "cursor", "todoList": False,

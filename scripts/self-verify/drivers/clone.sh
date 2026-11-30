@@ -71,14 +71,14 @@ fi
 python3 - "$RUN_DIR/report.json" "$HOST" "$PROVIDER" "$ACTOR_REPORT" "$WORK" <<'PY'
 import json, sys
 from pathlib import Path
-report_path, host, provider, actor_path, work = sys.argv[1:6]
+report_path, host, provider, actor_path, _work = sys.argv[1:6]
 actor = {}
 if Path(actor_path).is_file() and Path(actor_path).stat().st_size:
     actor = json.loads(Path(actor_path).read_text(encoding="utf-8"))
+# Do not persist the scratch directory. It is a private local path.
 payload = {
     "host": host,
     "provider": provider,
-    "scratch": work,
     "model": actor.get("model"),
     "capabilities": actor.get("capabilities") or {
         "ask": False, "plan": False, "todoList": False,
@@ -88,7 +88,7 @@ payload = {
     "actor": actor.get("actor") or {"ask": [], "plan": []},
     "tools": actor.get("tools"),
     "followUp": actor.get("followUp"),
-    "catalogInspected": actor.get("catalogInspected", True),
+    "catalogInspected": actor.get("catalogInspected") is True,
     "cursorBridgeAdvertised": actor.get("cursorBridgeAdvertised", False),
     "cursorBridgeEmitted": actor.get("cursorBridgeEmitted", False),
     "cursorBridgeNames": actor.get("cursorBridgeNames") or [],
