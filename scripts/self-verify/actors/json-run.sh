@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Clone-host headless JSON run auto-actor (mimo/kilo run --format json --auto).
-# Ask/plan are denied in non-interactive run rules → reported as unavailable
-# (capabilities ask/plan false) so the scorer skips those rows instead of hanging.
+# Clone-host headless JSON run auto-actor.
+# Approval flags differ by host CLI: MiMo uses --dangerously-skip-permissions,
+# Kilo uses --auto. Ask/plan are denied in non-interactive run rules → reported
+# as unavailable (capabilities ask/plan false) so the scorer skips those rows.
 #
 # Session ids stay in memory only. Tool evidence is redacted before any on-disk
-# actor report. Host --auto inherits live credentials: operators must confine
-# the process (see SELF_VERIFY_I_ACCEPT_UNSANDBOXED).
+# actor report. The approval flag inherits live credentials: operators must
+# confine the process (see SELF_VERIFY_I_ACCEPT_UNSANDBOXED).
+# SIGTERM/INT/HUP are forwarded to the Python actor, which owns the host
+# process group. SIGKILL cannot be caught.
 set -euo pipefail
 
 HOST="" PROVIDER="" WORK="" PROMPT_FILE="" LOG="" OUT="" BIN=""
@@ -38,8 +41,16 @@ mkdir -m 0700 -p "$STATE/state"
 export XDG_STATE_HOME="$STATE/state"
 
 # Run both turns inside one Python process so session ids never hit disk.
-python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY'
-import json, os, re, subprocess, sys, time
+# The shell only forwards termination; the child owns the host process group.
+py_pid=""
+forward_stop() {
+  if [[ -n "${py_pid}" ]]; then
+    kill -TERM "$py_pid" 2>/dev/null || true
+  fi
+}
+trap forward_stop TERM INT HUP
+python3 - "$BIN" "$HOST" "$PROVIDER" "$WORK" "$PROMPT_FILE" "$LOG" "$OUT" "$MODEL" <<'PY' &
+import json, os, re, signal, subprocess, sys, time
 from pathlib import Path
 
 # Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
@@ -49,6 +60,43 @@ bin_path, host, provider, work, prompt_file, log_path, out_path, model = sys.arg
 prompt = Path(prompt_file).read_text(encoding="utf-8")
 timeout_s = int(os.environ.get("SELF_VERIFY_RUN_TIMEOUT", "480"))
 stderr_path = Path(work) / "stderr.log"
+# Checked against the installed CLIs, not a shared flag name.
+# mimo 0.1.18 `mimo run --help` lists --dangerously-skip-permissions/--yolo and
+# rejects --auto (usage text, exit 1, no JSON). kilo 7.8.40 `kilo run --help`
+# lists --auto as the permission auto-approve flag; an unknown flag prints
+# usage and exits 1, while --auto proceeds to model lookup.
+APPROVE_FLAG = {
+    "mimo": "--dangerously-skip-permissions",
+    "kilo": "--auto",
+}
+approve = APPROVE_FLAG.get(host)
+if approve is None:
+    raise SystemExit(f"json-run: no approval flag for host {host}")
+
+current_pgid: int | None = None
+stopping = False
+
+
+def stop_group(signum=None, frame=None) -> None:
+    """SIGTERM the host process group. The caller still SIGKILLs if it stays up."""
+    global stopping
+    stopping = True
+    pgid = current_pgid
+    if pgid is None:
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except Exception:
+        pass
+
+
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    try:
+        signal.signal(sig, stop_group)
+    except Exception:
+        pass
 
 
 def extract_session_id(events: list) -> str:
@@ -240,27 +288,66 @@ def cursor_bridge_names(names, provider_name: str) -> list[str]:
 
 
 def run_one(message: str, session_id: str | None) -> tuple[int, list, str]:
-    cmd = [bin_path, "run", "--format", "json", "--auto", "--dir", work, "--model", model]
+    global current_pgid
+    if stopping:
+        return 128 + signal.SIGTERM, [], ""
+    cmd = [bin_path, "run", "--format", "json", approve, "--dir", work, "--model", model]
     if session_id:
         cmd.extend(["--session", session_id])
     cmd.extend(["--", message])
-    # Prefer timeout(1) when available.
-    if subprocess.call(["bash", "-lc", "command -v timeout >/dev/null"], stdout=subprocess.DEVNULL) == 0:
-        cmd = ["timeout", str(timeout_s), *cmd]
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=os.environ.copy(),
         cwd=work,
+        start_new_session=True,
     )
+    pgid = os.getpgid(proc.pid)
+    current_pgid = pgid
+    if stopping:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.time() + timeout_s
+    timed_out = False
+    stdout, stderr = "", ""
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            if not stopping and time.time() < deadline:
+                continue
+            timed_out = not stopping
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                stdout, stderr = proc.communicate()
+            break
+    current_pgid = None
     stderr_path.write_text(
         (stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.exists() else "")
-        + (proc.stderr or ""),
+        + (stderr or ""),
         encoding="utf-8",
         errors="replace",
     )
-    return proc.returncode, parse_events(proc.stdout or ""), proc.stdout or ""
+    code = proc.returncode if proc.returncode is not None else 1
+    if timed_out:
+        code = 124
+    elif stopping and code == 0:
+        code = 128 + signal.SIGTERM
+    return code, parse_events(stdout or ""), stdout or ""
 
 
 code1, events1, _ = run_one(prompt, None)
@@ -276,11 +363,12 @@ Path(log_path).write_text(
 
 code2 = 0
 events2: list = []
-if session_id:
-    code2, events2, _ = run_one("continue", session_id)
-else:
-    # No session → continue cannot reuse; still attempt a second turn without id.
-    code2, events2, _ = run_one("continue", None)
+if not stopping:
+    if session_id:
+        code2, events2, _ = run_one("continue", session_id)
+    else:
+        # No session → continue cannot reuse; still attempt a second turn without id.
+        code2, events2, _ = run_one("continue", None)
 
 code = code1 if code1 != 0 else code2
 all_events = events1 + events2
@@ -445,3 +533,16 @@ if code != 0 and not all_events:
 Path(out_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 raise SystemExit(0 if code == 0 or all_events else 1)
 PY
+py_pid=$!
+set +e
+wait "$py_pid"
+py_status=$?
+set -e
+if kill -0 "$py_pid" 2>/dev/null; then
+  set +e
+  wait "$py_pid"
+  py_status=$?
+  set -e
+fi
+trap - TERM INT HUP
+exit "$py_status"

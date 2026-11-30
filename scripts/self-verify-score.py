@@ -139,10 +139,11 @@ def split_runs_at_follow_up(log: str) -> tuple[list[dict], list[dict], bool]:
 
 
 def follow_up_diagnosis(log: str) -> str | None:
-    """Cache diagnosis that closes the first outbound Run after the follow-up marker.
+    """Cache diagnosis that closes the follow-up Run, and no later Run.
 
-    A Run's diagnosis is the first `cache diagnosis:` line after that Run.
-    A warm line before the marker, or on a later helper Run, is not this Run.
+    A Run's diagnosis is the first `cache diagnosis:` line after that Run and
+    before the next `outbound Run:`. A warm line before the marker, or after a
+    later helper Run, is not this Run.
     """
     seen_marker = False
     seen_run = False
@@ -152,11 +153,12 @@ def follow_up_diagnosis(log: str) -> str | None:
             continue
         if not seen_marker:
             continue
-        if not seen_run:
-            if "outbound Run:" in line:
-                seen_run = True
+        if "outbound Run:" in line:
+            if seen_run:
+                return None
+            seen_run = True
             continue
-        if "cache diagnosis:" in line:
+        if seen_run and "cache diagnosis:" in line:
             return line
     return None
 

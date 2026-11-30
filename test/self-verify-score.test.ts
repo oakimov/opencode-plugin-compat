@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -241,6 +241,61 @@ describe("self-verify-score", () => {
     }
   }, TIMEOUT)
 
+  test("L3 ignores a warm diagnosis that belongs to a later Run", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-later-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      fs.writeFileSync(log, [
+        "outbound Run: conversation=conv-1 checkpointLen=0 reset=true systemPromptLen=1200 requestContextReused=false",
+        "cache diagnosis: continuity=cold coldReason=no-checkpoint session=main",
+        "self-verify: follow-up boundary",
+        "outbound Run: conversation=conv-1 checkpointLen=4096 reset=false systemPromptLen=0 requestContextReused=false",
+        "outbound Run: conversation=conv-1 checkpointLen=10 reset=true systemPromptLen=99 requestContextReused=false",
+        "cache diagnosis: continuity=warm session=main",
+        "perModelCallCache=unavailable",
+        "",
+      ].join("\n"))
+      fs.copyFileSync(fixture("cursor", "pass").report, report)
+      const result = score([
+        "--provider", "cursor", "--host", "omp",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).not.toBe(0)
+      const l3 = JSON.parse(result.stdout).rows.find((r: { id: string }) => r.id === "L3")
+      expect(l3.result).toBe("failed")
+      expect(l3.evidence).not.toMatch(/continuity=warm/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("Devin L3 ignores a warm diagnosis that belongs to a later Run", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-devin-later-"))
+    try {
+      const log = path.join(dir, "debug.log")
+      const report = path.join(dir, "report.json")
+      fs.writeFileSync(log, [
+        "outbound Run: conversation=dev-1 checkpointLen=0 reset=true",
+        "self-verify: follow-up boundary",
+        "outbound Run: conversation=dev-1 checkpointLen=0 reset=true",
+        "outbound Run: conversation=dev-1 checkpointLen=2048 reset=false",
+        "cache diagnosis: continuity=warm prefixHash=abc123",
+        "",
+      ].join("\n"))
+      fs.copyFileSync(fixture("devin", "pass").report, report)
+      const result = score([
+        "--provider", "devin", "--host", "pi",
+        "--log", log, "--report", report,
+      ])
+      expect(result.status).not.toBe(0)
+      const l3 = JSON.parse(result.stdout).rows.find((r: { id: string }) => r.id === "L3")
+      expect(l3.result).toBe("failed")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("Devin L3 ignores a warm line that is not the follow-up Run", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-l3-devin-"))
     try {
@@ -413,6 +468,15 @@ function writeExe(file: string, body: string) {
   fs.chmodSync(file, 0o755)
 }
 
+async function waitFor(ready: () => boolean, ms: number) {
+  const start = Date.now()
+  while (Date.now() - start < ms) {
+    if (ready()) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return ready()
+}
+
 function runActor(script: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
   return spawnSync("bash", [script, ...args], {
     cwd: ROOT,
@@ -453,6 +517,8 @@ describe("self-verify actors", () => {
       expect(jsonArgv).toContain("--model")
       expect(jsonArgv).toContain("cursor/default")
       expect(jsonArgv).toContain("run")
+      expect(jsonArgv).toContain("--dangerously-skip-permissions")
+      expect(jsonArgv.split("\n")).not.toContain("--auto")
       const jsonPayload = JSON.parse(fs.readFileSync(jsonOut, "utf8"))
       expect(jsonPayload.scratch).toBeUndefined()
       expect(JSON.stringify(jsonPayload)).not.toContain(work)
@@ -613,6 +679,179 @@ describe("self-verify actors", () => {
       expect(reportText).not.toContain(runDir)
       const actorText = fs.readFileSync(path.join(runDir, "actor.json"), "utf8")
       expect(actorText).not.toContain(runDir)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("json-run uses the approval flag that host's CLI accepts", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-approve-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      const argvFile = path.join(dir, "argv.txt")
+      writeExe(bin, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$STUB_ARGV\"\nexit 0\n")
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+
+      function flagsFor(host: string) {
+        const work = path.join(dir, host)
+        const log = path.join(dir, `${host}.log`)
+        const out = path.join(dir, `${host}.json`)
+        fs.mkdirSync(work)
+        fs.writeFileSync(log, "")
+        fs.writeFileSync(argvFile, "")
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+          "--host", host, "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_ARGV: argvFile })
+        expect(result.status, result.stderr).toBe(0)
+        return fs.readFileSync(argvFile, "utf8").split("\n")
+      }
+
+      const mimo = flagsFor("mimo")
+      expect(mimo).toContain("--dangerously-skip-permissions")
+      expect(mimo).not.toContain("--auto")
+      const kilo = flagsFor("kilo")
+      expect(kilo).toContain("--auto")
+      expect(kilo).not.toContain("--dangerously-skip-permissions")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("json-run kills the host process group when the actor is signalled", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-kill-"))
+    const pidFile = path.join(dir, "pid")
+    const signalFile = path.join(dir, "signalled")
+    try {
+      const bin = path.join(dir, "host-stub")
+      writeExe(bin, "#!/bin/sh\ntrap 'echo term > \"$STUB_SIGNAL\"; exit 0' TERM INT HUP\necho $$ > \"$STUB_PID\"\nsleep 60\n")
+      const prompt = path.join(dir, "prompt.md")
+      const log = path.join(dir, "debug.log")
+      const work = path.join(dir, "work")
+      const out = path.join(dir, "actor.json")
+      fs.writeFileSync(prompt, "hello\n")
+      fs.writeFileSync(log, "")
+      fs.mkdirSync(work)
+      const child = spawn("bash", [
+        path.join(ROOT, "scripts/self-verify/actors/json-run.sh"),
+        "--host", "mimo", "--provider", "cursor", "--work", work,
+        "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+      ], {
+        cwd: ROOT,
+        env: { ...env, STUB_PID: pidFile, STUB_SIGNAL: signalFile, SELF_VERIFY_RUN_TIMEOUT: "20" },
+      })
+      let stderr = ""
+      child.stderr?.on("data", (chunk) => { stderr += String(chunk) })
+      const started = await waitFor(() => fs.existsSync(pidFile), 10_000)
+      expect(started, stderr).toBe(true)
+      child.kill("SIGTERM")
+      const exitCode = await new Promise<number | null>((resolve) => {
+        if (child.exitCode !== null) resolve(child.exitCode)
+        else child.once("exit", (code) => resolve(code))
+      })
+      const signalled = await waitFor(() => fs.existsSync(signalFile), 10_000)
+      expect(signalled, `exit=${exitCode} stderr=${stderr}`).toBe(true)
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim())
+      expect(Number.isInteger(pid)).toBe(true)
+      const alive = spawnSync("kill", ["-0", String(pid)])
+      expect(alive.status).not.toBe(0)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("rpc confirm is a plan review only for a plan or mode dialog", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-plan-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      const resp = path.join(dir, "resp.txt")
+      writeExe(bin, `#!/bin/sh
+IFS= read -r _prompt
+printf '%s\\n' "$STUB_EVENTS"
+while IFS= read -r line; do
+  printf '%s\\n' "$line" >> "$STUB_RESP"
+  count=$(wc -l < "$STUB_RESP")
+  if [ "$count" -ge "$STUB_EXPECT" ]; then
+    exit 0
+  fi
+done
+exit 0
+`)
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+
+      function run(name: string, events: string, expectLines: number) {
+        const work = path.join(dir, name)
+        const log = path.join(dir, `${name}.log`)
+        const out = path.join(dir, `${name}.json`)
+        fs.mkdirSync(work)
+        fs.writeFileSync(log, "")
+        fs.writeFileSync(resp, "")
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+          "--host", "omp", "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_EVENTS: events, STUB_RESP: resp, STUB_EXPECT: String(expectLines) })
+        expect(result.status, result.stderr).toBe(0)
+        return {
+          payload: JSON.parse(fs.readFileSync(out, "utf8")),
+          responses: fs.readFileSync(resp, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+        }
+      }
+
+      const ordinary = run(
+        "ordinary",
+        JSON.stringify({ type: "extension_ui_request", id: "c1", method: "confirm", title: "Delete the scratch file?" }),
+        1,
+      )
+      expect(ordinary.payload.actor.plan).toEqual([])
+      expect(ordinary.payload.steps.p1.skipped).toBe(true)
+      expect(ordinary.responses[0].confirmed).toBe(true)
+
+      const plan = run(
+        "plan",
+        [
+          JSON.stringify({ type: "extension_ui_request", id: "p1", method: "confirm", title: "Switch mode?" }),
+          JSON.stringify({ type: "extension_ui_request", id: "p2", method: "confirm", title: "Leave plan mode?" }),
+        ].join("\n"),
+        2,
+      )
+      expect(plan.payload.actor.plan).toEqual([{ outcome: "approved" }, { outcome: "declined" }])
+      expect(plan.responses.map((item: { confirmed: boolean }) => item.confirmed)).toEqual([true, false])
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("rpc schema row does not pass when the actor stops the host", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-t2-"))
+    try {
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+
+      function run(name: string, body: string) {
+        const bin = path.join(dir, `${name}-stub`)
+        const work = path.join(dir, name)
+        const log = path.join(dir, `${name}.log`)
+        const out = path.join(dir, `${name}.json`)
+        writeExe(bin, body)
+        fs.mkdirSync(work)
+        fs.writeFileSync(log, "events\n")
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+          "--host", "omp", "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ])
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(fs.readFileSync(out, "utf8"))
+      }
+
+      const clean = run("clean", "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"agent_end\"}'\nexit 0\n")
+      expect(clean.steps.t2.ok).toBe(true)
+
+      const killed = run("killed", "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"agent_end\"}'\nsleep 30\n")
+      expect(killed.steps.t2.ok).toBeUndefined()
+      expect(killed.steps.t2.blocked).toBe(true)
+      expect(killed.steps.t2.evidence).toMatch(/actor stopped the host/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

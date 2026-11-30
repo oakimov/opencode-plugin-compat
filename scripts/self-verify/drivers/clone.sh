@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mimo / kilo self-verify driver (non-interactive).
-# Prefers headless `run --format json --auto` (json-run actor). Falls back to
-# ACP / tmux when configured.
+# Prefers headless `run --format json` with that host's approval flag
+# (json-run actor). Falls back to ACP / tmux when configured.
 set -euo pipefail
 
 PROVIDER="" HOST="" RUN_DIR="" ROOT=""

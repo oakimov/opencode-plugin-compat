@@ -43,13 +43,12 @@ proc = subprocess.Popen(
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
-    text=True,
-    bufsize=1,
+    bufsize=0,
     env=env,
     cwd=work,
     start_new_session=True,  # own process group for cancellation
 )
-assert proc.stdin and proc.stdout
+assert proc.stdin and proc.stdout and proc.stderr
 pgid = os.getpgid(proc.pid)
 
 ask_answers = []
@@ -85,9 +84,9 @@ for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
 
 
 def send(obj: dict) -> None:
-    if stopping or proc.poll() is not None:
+    if stopping or proc.poll() is not None or proc.stdin is None:
         return
-    proc.stdin.write(json.dumps(obj) + "\n")
+    proc.stdin.write((json.dumps(obj) + "\n").encode())
     proc.stdin.flush()
 
 
@@ -127,10 +126,14 @@ def respond_ui(req: dict) -> None:
         send({"type": "extension_ui_response", "id": rid, "value": choice})
         return
     if method == "confirm":
-        if "plan" in title or "mode" in title or plan_phase >= 0:
+        # plan_phase starts at 0, so `plan_phase >= 0` is true for every confirm.
+        # Only a plan or mode dialog is a plan review. Anything else is confirmed
+        # and is not stored as an approved or declined plan.
+        if "plan" in title or "mode" in title:
             confirmed = plan_phase == 0
             plan_outcomes.append({"outcome": "approved" if confirmed else "declined"})
-            plan_phase = 1 if confirmed else plan_phase
+            if confirmed:
+                plan_phase = 1
             send({"type": "extension_ui_response", "id": rid, "confirmed": confirmed})
             return
         send({"type": "extension_ui_response", "id": rid, "confirmed": True})
@@ -221,12 +224,39 @@ def ingest_catalog(msg: dict) -> None:
 
 send({"type": "prompt", "message": prompt})
 
+# Bytes already taken off the pipe stay here. select() cannot see them, so a
+# second JSON line in the same write must be returned without waiting for idle.
+stdout_buf = b""
+
+
+def read_stdout_line(timeout: float) -> str | None:
+    """One stdout line, None on timeout, or '' on EOF."""
+    global stdout_buf
+    deadline_at = time.time() + timeout
+    while b"\n" not in stdout_buf:
+        remaining = deadline_at - time.time()
+        if remaining <= 0:
+            return None
+        ready, _, _ = select.select([proc.stdout], [], [], remaining)
+        if not ready:
+            return None
+        chunk = os.read(proc.stdout.fileno(), 65536)
+        if not chunk:
+            if not stdout_buf:
+                return ""
+            line, stdout_buf = stdout_buf, b""
+            return line.decode("utf-8", "replace")
+        stdout_buf += chunk
+    raw, stdout_buf = stdout_buf.split(b"\n", 1)
+    return raw.decode("utf-8", "replace")
+
+
 follow_up_sent = False
 idle_rounds = 0
 try:
     while time.time() < deadline and not stopping:
-        ready, _, _ = select.select([proc.stdout], [], [], 1.0)
-        if not ready:
+        line = read_stdout_line(1.0)
+        if line is None:
             idle_rounds += 1
             if idle_rounds > 30 and not follow_up_sent:
                 Path(log_path).write_text(
@@ -241,12 +271,9 @@ try:
             if proc.poll() is not None:
                 break
             continue
+        if line == "":
+            break
         idle_rounds = 0
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                break
-            continue
         line = line.strip()
         if not line:
             continue
@@ -292,7 +319,7 @@ finally:
 stderr = ""
 try:
     if proc.stderr:
-        stderr = proc.stderr.read()[-4000:]
+        stderr = proc.stderr.read().decode("utf-8", "replace")[-4000:]
 except Exception:
     pass
 
@@ -356,11 +383,21 @@ payload = {
     "catalogInspected": catalog_inspected,
     "steps": {
         "t1": t1,
-        "t2": {
-            "ok": not incomplete and proc.returncode in (0, None, -15, -9),
-            "failures": [],
-            "evidence": f"rpc exit={proc.returncode}; events={len(event_types)}",
-        },
+        "t2": (
+            {
+                "blocked": True,
+                "failures": [],
+                "evidence": (
+                    f"rpc exit={proc.returncode}; actor stopped the host before a schema check"
+                ),
+            }
+            if proc.returncode in (-signal.SIGTERM, -signal.SIGKILL, None)
+            else {
+                "ok": not incomplete and proc.returncode == 0,
+                "failures": [],
+                "evidence": f"rpc exit={proc.returncode}; events={len(event_types)}",
+            }
+        ),
         "t3": (
             {"ok": True, "evidence": "ask continue"}
             if ask_answers

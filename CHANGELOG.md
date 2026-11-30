@@ -16,6 +16,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 - Host self-verify scoring no longer invents todo/file/safety passes, accepts skipped rows that became required through `requiredWhenPresent`, or scores L3 from the first two Run lines without a follow-up boundary; Devin P1/P2 stay blocked until the advertised catalog is inspected; clone actors keep session ids in memory only; Pi/OMP RPC actors select `--model`, own a process group, and stop it on cancellation.
 - Host self-verify actors start the host (the model flag is no longer dropped), score warm continuity and `systemPromptLen` only on the follow-up Run, pass Devin bridge rows only after a real catalog read, omit scratch paths from reports, fail a tool-less run that emitted a host tool, and check the scratch tree before passing H2 and T7. The ACP fallback receives the run flags. Live runs still need `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1`.
+- Host self-verify JSON runs use the approval flag that host's CLI accepts (MiMo `--dangerously-skip-permissions`, Kilo `--auto`) and stop the host process group when the actor is cancelled. An RPC confirm is a plan review only when the dialog is a plan or mode prompt, and a host exit caused by the actor's own signal no longer passes the schema row. L3 uses only the follow-up Run's own cache diagnosis.
 
 - Isolated review checks detect each newly introduced boundary violation, even in files with an inherited violation. Moving an inherited violation to a different line keeps its classification.
 
