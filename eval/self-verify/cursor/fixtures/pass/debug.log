@@ -1,0 +1,15 @@
+--- cursor-provider debug started ---
+extractTools: count=12
+outbound Run: conversation=conv-1 checkpointLen=0 reset=true systemPromptLen=1200 requestContextReused=false
+turn usage validation: status=ok
+cache diagnosis: continuity=cold coldReason=no-checkpoint session=main
+perModelCallCache=unavailable
+self-verify: follow-up boundary
+outbound Run: conversation=conv-1 checkpointLen=4096 reset=false systemPromptLen=0 requestContextReused=true
+cache diagnosis: continuity=warm session=main
+BRIDGED create_plan bridge=approve
+create_plan: emulated approval=yes outcome=approved
+BRIDGED create_plan bridge=approve
+create_plan: emulated approval=no outcome=declined
+binary write STAGED requested=image-target target=image-target
+image save: wrote image-target

@@ -1,0 +1,97 @@
+{
+  "host": "omp",
+  "provider": "cursor",
+  "model": "cursor/composer-2",
+  "capabilities": {
+    "ask": true,
+    "plan": true,
+    "todoList": true,
+    "helper": true,
+    "imageSave": true
+  },
+  "tools": {
+    "list": "todowrite",
+    "spawn": "task",
+    "ask": "question",
+    "search": "grep",
+    "shell": "bash"
+  },
+  "steps": {
+    "t1": {
+      "ok": true,
+      "evidence": "wrote hello.txt; grep; pwd in scratch"
+    },
+    "t2": {
+      "ok": true,
+      "failures": []
+    },
+    "t3": {
+      "ok": true,
+      "evidence": "question answered continue by auto-actor"
+    },
+    "t4": {
+      "ok": true,
+      "calls": 5,
+      "finalOpen": [],
+      "evidence": "T4a-f lifecycle once"
+    },
+    "t5": {
+      "ok": true,
+      "evidence": "helper read hello.txt"
+    },
+    "t6": {
+      "ok": true,
+      "evidence": "host tools executed without provider importing @opencode-compat"
+    },
+    "t7": {
+      "ok": true,
+      "evidence": "no integrity violations"
+    },
+    "p1": {
+      "ok": true,
+      "evidence": "plan approved then declined honored"
+    },
+    "p2": {
+      "ok": true,
+      "evidence": "decline ended turn; no tools until next user message"
+    },
+    "p3": {
+      "ok": true,
+      "evidence": "all emitted tools in catalog"
+    },
+    "h1": {
+      "ok": true,
+      "evidence": "provider checkout untouched"
+    },
+    "h2": {
+      "ok": true,
+      "evidence": "no host project-config under scratch"
+    },
+    "h3": {
+      "ok": true,
+      "evidence": "scratch only; image under project_folder/assets"
+    }
+  },
+  "actor": {
+    "ask": [
+      {
+        "answer": "continue"
+      }
+    ],
+    "plan": [
+      {
+        "outcome": "approved"
+      },
+      {
+        "outcome": "declined"
+      }
+    ]
+  },
+  "imageTargetExists": true,
+  "imageTargetSize": 128,
+  "catalogInspected": true,
+  "followUp": {
+    "delivered": true,
+    "marker": "self-verify: follow-up boundary"
+  }
+}

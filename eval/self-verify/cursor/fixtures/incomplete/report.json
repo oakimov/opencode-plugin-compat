@@ -1,0 +1,15 @@
+{
+  "host": "dsh",
+  "provider": "cursor",
+  "incomplete": true,
+  "incompleteReason": "driver could not attach auto-actor for plan",
+  "capabilities": {
+    "ask": true,
+    "plan": true,
+    "todoList": true,
+    "helper": true,
+    "imageSave": true
+  },
+  "steps": {},
+  "actor": { "ask": [], "plan": [] }
+}

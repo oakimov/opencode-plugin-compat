@@ -1,0 +1,8 @@
+--- devin-provider debug started ---
+outbound Run: conversation=dev-1 checkpointLen=0 reset=true
+turn usage validation: status=ok
+cache diagnosis: continuity=cold coldReason=no-checkpoint
+perModelCallCache=unavailable
+self-verify: follow-up boundary
+outbound Run: conversation=dev-1 checkpointLen=2048 reset=false
+cache diagnosis: continuity=warm prefixHash=abc123

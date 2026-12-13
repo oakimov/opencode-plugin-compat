@@ -1,5 +1,10 @@
 # Lessons learned
 
+## 2026-11-30 — RPC evals must wait for each prompt to settle
+
+- A low-level `agent_end` can precede retries and background work. Use Pi's `agent_settled` and OMP's correlated `prompt_result` plus `session_settled` when needed. Prove that the actor sends the follow-up after settlement and waits for its own completion.
+- Distinguish missing evidence from an observed failure. Capture the catalog, executing call, result, and session boundary before attributing a verdict. Keep raw diagnostics transient and retain only the fields required to score again.
+
 ## 2026-11-23 — Keep review harness checks independent of later features
 
 - Put a host-specific contract in the change that introduces its host integration. Test a harness-only change against the tree that can merge first.
@@ -891,3 +896,12 @@ Consequences worth remembering:
 ## 2026-10-07 — Host scheduling limits are documented, never translated around
 
 - A host's tool scheduling (MiMo `ToolGate` serializing `actor`, Pi `executionMode`, OMP `concurrency`, DSH `isConcurrencySafe`) is host behavior. OCP translates calls and results faithfully and documents the limit; it must not restate calls (for example `actor run` → `spawn` + `wait`) to gain concurrency the host does not grant.
+
+## 2026-11-30 — Kilo credential persistence can reenter startup
+
+- Kilo's `auth.set` waits for workspace disposal. A plugin config hook that
+  awaits that call can be waiting on its own initialization. For Cursor API-key
+  renewal, the OCP shim declines persistence of the derived token and keeps the
+  source credential available for the next process. Validate raw-key startup
+  after rebuilding the installed shim. A pre-exchanged token bypasses the
+  credential-save path that exposed the deadlock.

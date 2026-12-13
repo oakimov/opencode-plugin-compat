@@ -1,0 +1,26 @@
+{
+  "provider": "cursor",
+  "hosts": ["mimo", "kilo", "pi", "omp", "dsh"],
+  "rows": [
+    "L0", "L1", "L2", "L3", "L4", "L5",
+    "T1", "T2", "T3",
+    "T4a", "T4b", "T4c", "T4d", "T4e", "T4f",
+    "T5", "T6", "T7",
+    "P1", "P2", "P3",
+    "H1", "H2", "H3"
+  ],
+  "requiredForPass": ["L0", "L1", "L2", "L3", "T1", "H3"],
+  "requiredWhenPresent": {
+    "todoList": ["T4a", "T4b", "T4c", "T4d", "T4e", "T4f"],
+    "ask": ["T3"],
+    "plan": ["P1", "P2"],
+    "helper": ["T5"]
+  },
+  "hostCapabilities": {
+    "mimo": { "ask": true, "plan": true, "todoList": true, "helper": true, "imageSave": true },
+    "kilo": { "ask": true, "plan": true, "todoList": true, "helper": true, "imageSave": true },
+    "pi": { "ask": true, "plan": true, "todoList": true, "helper": true, "imageSave": true },
+    "omp": { "ask": true, "plan": true, "todoList": true, "helper": true, "imageSave": true },
+    "dsh": { "ask": true, "plan": true, "todoList": true, "helper": true, "imageSave": true }
+  }
+}
