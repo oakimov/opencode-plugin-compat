@@ -68,21 +68,24 @@ export function packagesDir(host: Exclude<HostId, "pi" | "omp" | "dsh">): string
   return join(cacheRoot, app, "packages")
 }
 
-const FALLBACK_CLI: Record<HostId, string> = {
-  opencode: join(homedir(), ".opencode", "bin", "opencode"),
-  mimo: join(homedir(), ".mimocode", "bin", "mimo"),
-  kilo: join(homedir(), ".local", "bin", "kilo"),
-  pi: "/opt/local/bin/pi",
-  omp: join(homedir(), ".bun", "bin", "omp"),
-  dsh: join(homedir(), ".local", "bin", "dsh"),
+const FALLBACK_CLI: Record<HostId, readonly string[]> = {
+  opencode: [join(homedir(), ".opencode", "bin", "opencode")],
+  mimo: [join(homedir(), ".mimocode", "bin", "mimo")],
+  // Official installer uses ~/.kilo/bin; some setups symlink into ~/.local/bin.
+  kilo: [join(homedir(), ".kilo", "bin", "kilo"), join(homedir(), ".local", "bin", "kilo")],
+  pi: ["/opt/local/bin/pi"],
+  omp: [join(homedir(), ".bun", "bin", "omp")],
+  dsh: [join(homedir(), ".local", "bin", "dsh")],
 }
 
 export async function resolveCli(host: HostId): Promise<string> {
   const found = Bun.which(host)
   if (found) return found
-  const fallback = FALLBACK_CLI[host]
-  if (existsSync(fallback)) return fallback
-  throw new Error(`${host} CLI not found on PATH (tried ${fallback})`)
+  const fallbacks = FALLBACK_CLI[host]
+  for (const fallback of fallbacks) {
+    if (existsSync(fallback)) return fallback
+  }
+  throw new Error(`${host} CLI not found on PATH (tried ${fallbacks.join(", ")})`)
 }
 
 export function isDshHarnessCheckout(dir: string): boolean {

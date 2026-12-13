@@ -33,6 +33,8 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 - The isolated-check sandbox names the program it could not start.
 - `ocp-dev` DSH local wiring generates Host Typert declarations before host `tsc`, so package `./remote` exports resolve and leftover empty package dirs no longer block a full reshim.
 - `ocp-dev` DSH file-stage and profile sync include root `cordis-entry.js`, so Cordis can import `@opencode-compat/dsh-bridge` after a local reshim.
+- `ocp-dev` clone wrappers no longer fail when the provider ships OpenCode 2 TUI/GUI modules that import host-provided `solid-js` / `@opentui/solid`.
+- `ocp-dev` finds the stock Kilo CLI at `~/.kilo/bin/kilo` (and still accepts `~/.local/bin/kilo`).
 
 ### Changed
 

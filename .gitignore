@@ -29,6 +29,7 @@ coverage/
 /tmp/
 .codesearch.db/
 .playwright-mcp/
+.kilo/
 
 # pending Cloud Agent / caeliq-reviewer artifacts
 .review-artifacts/

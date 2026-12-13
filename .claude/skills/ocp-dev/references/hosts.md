@@ -13,7 +13,7 @@ Shim hosts only. OpenCode is listed nowhere below because it is native.
 | Host | CLI fallback | Config dir | Config candidates (first existing wins) | Packages cache |
 |---|---|---|---|---|
 | `mimo` | `~/.mimocode/bin/mimo` | `~/.config/mimocode` or `$MIMOCODE_HOME/config` | `mimocode.json`, `mimocode.jsonc` | `~/.cache/mimocode/packages` or `$MIMOCODE_HOME/cache/packages` |
-| `kilo` | `~/.local/bin/kilo` | `~/.config/kilo` | `kilo.jsonc`, `kilo.json`, `opencode.json`, `opencode.jsonc`, `config.json` | `~/.cache/kilo/packages` |
+| `kilo` | `~/.kilo/bin/kilo` (also `~/.local/bin/kilo`) | `~/.config/kilo` | `kilo.jsonc`, `kilo.json`, `opencode.json`, `opencode.jsonc`, `config.json` | `~/.cache/kilo/packages` |
 
 Local wrapper: `${OCP_DEV_STATE_DIR:-~/.cache/ocp-dev}/<host>/provider/`
 Manifest: `${OCP_DEV_STATE_DIR:-~/.cache/ocp-dev}/<host>/state.json`

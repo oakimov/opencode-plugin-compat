@@ -4,12 +4,28 @@ import { dirname, join } from "node:path"
 import { assertManaged, repoRoot, wrapperDir } from "./paths.ts"
 import { wireAbsolutePluginFacades } from "../../packages/cli/src/setup.ts"
 
+/** OpenCode 2.x host UI surfaces. They import host-provided packages such as
+ * `solid-js` / `@opentui/solid` that are never in the provider checkout tree.
+ * Clone wrappers load classic plugin entries only — skip these when linking. */
+function isOpenCode2HostUiModule(path: string): boolean {
+  const normalized = path.replaceAll("\\", "/")
+  if (normalized.endsWith("/gui-experimental.cjs")) return true
+  if (normalized.endsWith("/usage-feed.js")) return true
+  if (normalized.includes("/gui/")) return true
+  if (normalized.includes("/tui/")) return true
+  return false
+}
+
 function walkJs(dir: string): string[] {
   const out: string[] = []
   for (const name of readdirSync(dir)) {
     const path = join(dir, name)
-    if (statSync(path).isDirectory()) out.push(...walkJs(path))
-    else if (name.endsWith(".js")) out.push(path)
+    if (statSync(path).isDirectory()) {
+      if (name === "gui" || name === "tui") continue
+      out.push(...walkJs(path))
+    } else if ((name.endsWith(".js") || name.endsWith(".cjs")) && !isOpenCode2HostUiModule(path)) {
+      out.push(path)
+    }
   }
   return out
 }
