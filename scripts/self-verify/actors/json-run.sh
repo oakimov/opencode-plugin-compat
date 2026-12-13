@@ -34,8 +34,9 @@ if [[ -z "$MODEL" ]]; then
   fi
 fi
 
-# Isolate mutable session state under the private scratch workdir only; keep
-# stock config/cache for auth/models.
+# Keep the host's state files (model picks, indexes) under the private scratch
+# workdir. Config, cache and data stay stock for auth and models, so the host
+# still records these sessions in its own data directory.
 STATE="$WORK/.ocp-sv-state"
 mkdir -m 0700 -p "$STATE/state"
 export XDG_STATE_HOME="$STATE/state"
@@ -48,7 +49,7 @@ import json, os, re, signal, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, os.environ.pop("SELF_VERIFY_ACTOR_DIR"))
-from evidence import cursor_session_group, note_extract_tools
+from evidence import cursor_session_group, note_extract_tools, score_h3
 
 # Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
 if len(sys.argv) != 9:
@@ -543,6 +544,7 @@ emitted_names = cursor_bridge_names(set(executed) | set(emitted_by_id.values()),
 
 helpers = {"task", "subagent", "delegate", "actor"} & (catalog | set(executed))
 image_advertised = provider == "cursor" and "cursor_image_save" in catalog
+h3, image = score_h3(log_text, work, t1_ok)
 
 payload = {
     "host": host,
@@ -581,16 +583,13 @@ payload = {
         "p3": p3,
         "h1": {"skipped": True, "evidence": "actor does not audit the provider checkout"},
         "h2": h2,
-        "h3": (
-            {"blocked": True, "evidence": "image save advertised; actor cannot verify its target"}
-            if image_advertised else {"ok": t1_ok, "evidence": "checked hello.txt under scratch"}
-        ),
+        "h3": h3,
     },
     "cursorBridgeAdvertised": bool(advertised_names),
     "cursorBridgeEmitted": bool(emitted_names),
     "cursorBridgeNames": sorted(set(advertised_names) | set(emitted_names)),
-    "imageTargetExists": False,
-    "imageTargetSize": 0,
+    "imageTargetExists": bool(image and image["exists"]),
+    "imageTargetSize": image["size"] if image else 0,
     "jsonRunExit": code,
 }
 if not all_events:

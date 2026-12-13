@@ -77,7 +77,7 @@ if [[ "${SELF_VERIFY_I_ACCEPT_UNSANDBOXED:-}" != "1" ]]; then
   self_verify_score_run "$PROVIDER" "$HOST" "$RUN_DIR"
   code=$?
   set -e
-  echo "SELF_VERIFY_VERDICT=incomplete" >&2
+  echo "SELF_VERIFY_VERDICT=incomplete"
   echo "self-verify-eval: refusing unsandboxed live run without SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1" >&2
   exit "$code"
 fi

@@ -16,11 +16,11 @@ done
 # shellcheck source=scripts/self-verify/common.sh
 source "$ROOT/scripts/self-verify/common.sh"
 
-BIN="$HOST"
-if ! command -v "$BIN" >/dev/null 2>&1; then
+BIN=""
+if ! BIN="$(self_verify_resolve_bin "$HOST")"; then
   self_verify_write_incomplete \
     "$RUN_DIR/report.json" \
-    "host binary '$BIN' not on PATH; wire with ./scripts/ocp-dev.sh run $HOST" \
+    "host binary '$HOST' not on PATH (also checked ~/.$HOST/bin); wire with ./scripts/ocp-dev.sh run $HOST" \
     "$HOST" "$PROVIDER"
   exit 0
 fi

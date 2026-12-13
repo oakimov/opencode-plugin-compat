@@ -329,7 +329,8 @@ def score_devin_bridge(report: dict, log: str) -> list[dict]:
 def score_h3(provider: str, report: dict, log: str, caps: dict) -> dict:
     s = step(report, "h3")
     if provider == "cursor" and caps.get("imageSave"):
-        if s and s.get("blocked"):
+        # The actor checks the target on disk; the retained log has no paths.
+        if s and (s.get("blocked") or s.get("ok") is False):
             return from_step("H3", report, "h3")
         staged = re.search(
             r"binary write STAGED.*?requested=(\S+)\s+target=(\S+)",

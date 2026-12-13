@@ -43,16 +43,22 @@ self_verify_run_child bash "$ROOT/scripts/self-verify/actors/json-run.sh" \
 json_code=$?
 set -e
 
-if [[ "$json_code" -ne 0 ]] || ! python3 - "$ACTOR_REPORT" <<'PY_ACTOR'
+# Prints why the JSON lane is unusable, or nothing when its report can be scored.
+json_reason="$(python3 - "$ACTOR_REPORT" "$json_code" <<'PY_ACTOR'
 import json, sys
 from pathlib import Path
+path, code = sys.argv[1:3]
 try:
-    report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    report = json.loads(Path(path).read_text(encoding="utf-8"))
 except (OSError, ValueError):
     report = None
-raise SystemExit(0 if isinstance(report, dict) and not report.get("incomplete") else 1)
+if code == "0" and isinstance(report, dict) and not report.get("incomplete"):
+    raise SystemExit(0)
+reason = report.get("incompleteReason") if isinstance(report, dict) else None
+print(" ".join(str(reason or f"actor exited {code} without a usable report").split()))
 PY_ACTOR
-then
+)"
+if [[ -n "$json_reason" ]]; then
   : >"$ACTOR_REPORT"
   rm -f -- "$TRANSIENT"/debug.log.[0-9]*
   : >"$TRANSIENT/debug.log"
@@ -68,7 +74,7 @@ then
   if [[ "$acp" -ne 0 ]]; then
     self_verify_write_incomplete \
       "$RUN_DIR/report.json" \
-      "clone driver: JSON lane failed and no usable ACP report for $HOST" \
+      "clone driver: JSON lane unusable ($json_reason) and no usable ACP report for $HOST" \
       "$HOST" \
       "$PROVIDER"
     exit 0

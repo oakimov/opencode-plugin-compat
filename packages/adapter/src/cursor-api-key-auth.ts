@@ -20,13 +20,18 @@ function record(value: unknown): RecordValue | undefined {
   return typeof value === "object" && value !== null ? value as RecordValue : undefined
 }
 
+/**
+ * An exchanged API-key token: a JWT stored beside the different source key it
+ * was exchanged from. The source key's prefix is the provider's choice (it
+ * accepts more than one), so only the shape of the write is matched.
+ */
 function isDerivedCursorKeyWrite(request: unknown): boolean {
   const value = record(request)
   const body = record(value?.body)
   const sourceKey = record(body?.metadata)?.apiKey
   const token = body?.key
   return record(value?.path)?.id === "cursor" && body?.type === "api"
-    && typeof sourceKey === "string" && sourceKey.startsWith("crsr_")
+    && typeof sourceKey === "string" && sourceKey.length > 0 && sourceKey !== token
     && typeof token === "string" && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)
 }
 

@@ -33,7 +33,7 @@ import json, os, re, select, signal, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, os.environ.pop("SELF_VERIFY_ACTOR_DIR"))
-from evidence import note_extract_tools
+from evidence import note_extract_tools, score_h3
 
 # Shell passes bin, host, provider, work, prompt, log, out, model. argv[0] is "-".
 if len(sys.argv) != 9:
@@ -447,6 +447,7 @@ else:
 todo_names = [t for t in tool_calls if re.search(r"todo|tasklist|task_list", t, re.I)]
 helper_names = {"task", "subagent", "delegate", "actor"} & (catalog_tools | set(judged))
 image_advertised = provider == "cursor" and "cursor_image_save" in catalog_tools
+h3, image = score_h3(log_text, work, hello)
 todo_advertised = bool({"todowrite", "todo_write"} & catalog_tools or todo_names)
 if tools_after_decline:
     t7 = {"ok": False, "evidence": "tools ran after decline"}
@@ -537,16 +538,13 @@ payload = {
         "p3": p3,
         "h1": {"skipped": True, "evidence": "actor does not audit the provider checkout"},
         "h2": h2,
-        "h3": (
-            {"blocked": True, "evidence": "image save advertised; actor cannot verify its target"}
-            if image_advertised else {"ok": hello, "evidence": "checked hello.txt under scratch"}
-        ),
+        "h3": h3,
     },
     "cursorBridgeAdvertised": bool(advertised_names),
     "cursorBridgeEmitted": bool(emitted_names),
     "cursorBridgeNames": bridge_names,
-    "imageTargetExists": False,
-    "imageTargetSize": 0,
+    "imageTargetExists": bool(image and image["exists"]),
+    "imageTargetSize": image["size"] if image else 0,
     "tools": {"seen": sorted(set(tool_calls)), "catalog": sorted(catalog_tools)[:64]},
 }
 if incomplete:

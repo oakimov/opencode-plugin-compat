@@ -86,7 +86,8 @@ def project(line, identities):
     if line.startswith("recovery: host-result-delivered"):
         return "recovery: host-result-delivered"
     if line.startswith("exec: binary write STAGED"):
-        paths = re.search(r"requested=(\S+)\s+target=(\S+)", line)
+        quoted = r'"(?:[^"\\]|\\.)*"|\S+'
+        paths = re.search(rf"requested=({quoted})\s+target=({quoted})", line)
         if paths:
             equal = paths[1] == paths[2]
             return f"binary write STAGED requested=image-target target={'image-target' if equal else 'different-target'}"

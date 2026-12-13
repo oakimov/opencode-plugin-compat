@@ -1006,6 +1006,122 @@ describe("self-verify actors", () => {
     }
   }, TIMEOUT)
 
+  test("clone driver keeps the JSON lane's reason when no ACP client exists", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-clone-reason-"))
+    try {
+      const binDir = path.join(dir, "bin")
+      fs.mkdirSync(binDir)
+      writeExe(path.join(binDir, "mimo"), "#!/bin/sh\nexit 0\n")
+      const runDir = path.join(dir, "run")
+      fs.mkdirSync(runDir)
+      fs.writeFileSync(path.join(runDir, "debug.log"), "")
+      const result = runActor(path.join(ROOT, "scripts/self-verify/drivers/clone.sh"), [
+        "--provider", "cursor", "--host", "mimo", "--run-dir", runDir, "--root", ROOT,
+      ], { PATH: `${binDir}:${process.env.PATH ?? ""}`, SELF_VERIFY_ACP_BIN: "" })
+      expect(result.status, result.stderr).toBe(0)
+      const report = JSON.parse(fs.readFileSync(path.join(runDir, "report.json"), "utf8"))
+      expect(report.incomplete).toBe(true)
+      expect(report.incompleteReason).toContain("mimo run exited 0 with empty JSON events")
+      expect(report.incompleteReason).not.toContain(dir)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
+  test("an advertised image tool no longer blocks H3; actors check the staged target", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-h3-"))
+    try {
+      const bin = path.join(dir, "host-stub")
+      writeExe(bin, "#!/bin/sh\necho hi > hello.txt\nif [ -n \"$STUB_STDOUT\" ]; then printf '%s\\n' \"$STUB_STDOUT\"; fi\nexit 0\n")
+      const prompt = path.join(dir, "prompt.md")
+      fs.writeFileSync(prompt, "hello\n")
+      const catalog = "extractTools: 3 incoming → 3 advertised tools=abc [cursor_image_save,read,write]\n"
+      const event = JSON.stringify({ type: "tool_use", part: { type: "tool", tool: "write", callID: "c1" } })
+      const assets = path.join(dir, "project folder", "assets")
+      fs.mkdirSync(assets, { recursive: true })
+      const image = path.join(assets, "tiny.png")
+      fs.writeFileSync(image, "png!")
+      const staged = (target: string) =>
+        `exec: binary write STAGED toolCallId=cursor_s_1 requested=${JSON.stringify(target)} ` +
+        `target=${JSON.stringify(target)} bytes=4 kind=generated callId=g1\n`
+
+      function runJson(name: string, logText: string) {
+        const work = path.join(dir, name)
+        const log = path.join(dir, `${name}.log`)
+        const out = path.join(dir, `${name}.json`)
+        fs.mkdirSync(work, { recursive: true })
+        fs.writeFileSync(log, logText)
+        const result = runActor(path.join(ROOT, "scripts/self-verify/actors/json-run.sh"), [
+          "--host", "kilo", "--provider", "cursor", "--work", work,
+          "--prompt-file", prompt, "--log", log, "--out", out, "--bin", bin,
+        ], { STUB_STDOUT: event })
+        expect(result.status, result.stderr).toBe(0)
+        const text = fs.readFileSync(out, "utf8")
+        expect(text).not.toContain(dir)
+        return { work, payload: JSON.parse(text) }
+      }
+
+      const unused = runJson("unused", catalog)
+      expect(unused.payload.capabilities.imageSave).toBe(true)
+      expect(unused.payload.steps.h3.ok).toBe(true)
+      expect(unused.payload.steps.h3.blocked).toBeUndefined()
+
+      const saved = runJson("saved", catalog + staged(image))
+      expect(saved.payload.steps.h3.ok).toBe(true)
+      expect(saved.payload.imageTargetExists).toBe(true)
+      expect(saved.payload.imageTargetSize).toBe(4)
+
+      const missing = runJson("missing", catalog + staged(path.join(assets, "gone.png")))
+      expect(missing.payload.steps.h3.ok).toBe(false)
+      expect(missing.payload.steps.h3.evidence).toContain("missing or empty")
+
+      const inScratch = path.join(dir, "scratch-image")
+      fs.mkdirSync(inScratch)
+      fs.writeFileSync(path.join(inScratch, "tiny.png"), "png!")
+      const scratchSave = runJson("scratch-image", catalog + staged(path.join(inScratch, "tiny.png")))
+      expect(scratchSave.payload.steps.h3.ok).toBe(false)
+      expect(scratchSave.payload.steps.h3.evidence).toContain("under the scratch dir")
+
+      // The retained log keeps only target equality, so the scorer must take
+      // the actor's on-disk failure even though the STAGED line looks valid.
+      const retainedLog = path.join(dir, "retained.log")
+      const rawLog = path.join(dir, "raw.log")
+      fs.writeFileSync(rawLog, fs.readFileSync(fixture("cursor", "pass").log, "utf8")
+        .replace(/^binary write STAGED.*\n/m, "") + staged(path.join(inScratch, "tiny.png")))
+      const retain = spawnSync("python3", [path.join(ROOT, "scripts/self-verify/retain-evidence.py"), rawLog, retainedLog], {
+        cwd: ROOT, env, encoding: "utf8", timeout: TIMEOUT,
+      })
+      expect(retain.status, retain.stderr).toBe(0)
+      const retained = fs.readFileSync(retainedLog, "utf8")
+      expect(retained).toContain("binary write STAGED requested=image-target target=image-target")
+      expect(retained).not.toContain(dir)
+      const report = JSON.parse(fs.readFileSync(fixture("cursor", "pass").report, "utf8"))
+      report.steps.h3 = scratchSave.payload.steps.h3
+      const reportPath = path.join(dir, "report.json")
+      fs.writeFileSync(reportPath, JSON.stringify(report))
+      const scored = score(["--provider", "cursor", "--host", "kilo", "--log", retainedLog, "--report", reportPath])
+      expect(scored.status).toBe(1)
+      const h3 = JSON.parse(scored.stdout).rows.find((row: { id: string }) => row.id === "H3")
+      expect(h3.result).toBe("failed")
+
+      const rpcWork = path.join(dir, "rpc")
+      const rpcLog = path.join(dir, "rpc.log")
+      const rpcOut = path.join(dir, "rpc.json")
+      fs.mkdirSync(rpcWork)
+      fs.writeFileSync(rpcLog, catalog + staged(image))
+      const rpc = runActor(path.join(ROOT, "scripts/self-verify/actors/rpc-ui.sh"), [
+        "--host", "omp", "--provider", "cursor", "--work", rpcWork,
+        "--prompt-file", prompt, "--log", rpcLog, "--out", rpcOut, "--bin", bin,
+      ], { STUB_STDOUT: JSON.stringify({ type: "tool_call", name: "write", callID: "c1" }) })
+      expect(rpc.status, rpc.stderr).toBe(0)
+      const rpcPayload = JSON.parse(fs.readFileSync(rpcOut, "utf8"))
+      expect(rpcPayload.steps.h3.ok).toBe(true)
+      expect(rpcPayload.imageTargetExists).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }, TIMEOUT)
+
   test("json-run uses the approval flag that host's CLI accepts", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "self-verify-approve-"))
     try {

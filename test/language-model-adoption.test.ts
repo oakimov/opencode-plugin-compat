@@ -1221,6 +1221,8 @@ export default CursorPlugin
       expect(input.client.session.get()).toBe("session")
       const cursor = { path: { id: "cursor" }, body: { type: "api", key: "header.payload.signature", metadata: { apiKey: "crsr_fake" } } }
       await expect(input.client.auth.set(cursor)).rejects.toThrow("derived Cursor API token")
+      const grok = { ...cursor, body: { ...cursor.body, metadata: { apiKey: "grok_fake" } } }
+      await expect(input.client.auth.set(grok)).rejects.toThrow("derived Cursor API token")
       const oauth = { path: { id: "cursor" }, body: { type: "oauth", access: "new-browser-token" } }
       const otherProvider = { ...cursor, path: { id: "other" } }
       const raw = { ...cursor, body: { ...cursor.body, key: "crsr_fake" } }
