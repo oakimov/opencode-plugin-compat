@@ -14,6 +14,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 ### Fixed
 
+- Review-eval scoring now credits the keyed iterator, cancel-stop, capability, lifecycle-test, and held-out writer findings that the previous keys left unadjudicated or partial.
 - Cursor API-key sessions (`crsr_` and `grok_` keys) start on Kilo without hanging when an exchanged token would trigger workspace disposal.
 - Host self-verify scoring no longer invents todo/file/safety passes, accepts skipped rows that became required through `requiredWhenPresent`, or scores L3 from the first two Run lines without a follow-up boundary; Devin P1/P2 stay blocked until the advertised catalog is inspected; clone actors keep session ids in memory only; Pi/OMP RPC actors select `--model`, own a process group, and stop it on cancellation.
 - Host self-verify actors start the host (the model flag is no longer dropped), score warm continuity and `systemPromptLen` only on the follow-up Run, pass Devin bridge rows only after a real catalog read, omit scratch paths from reports, fail a tool-less run that emitted a host tool, and check the scratch tree before passing H2 and T7. The ACP fallback receives the run flags. Live runs still need `SELF_VERIFY_I_ACCEPT_UNSANDBOXED=1`.
@@ -38,6 +39,7 @@ The monorepo ships **one shared train version** across all eleven packages, so u
 
 ### Changed
 
+- The review procedure now asks reviewers to stop cancelled owned work, challenge a second signal during cleanup, keep findings on the remaining broken lifecycle path, and treat a stored capability negative as contract-defined rather than automatically upgradeable.
 - `@opencode-compat/dsh-bridge` publishes a committed Cordis entry that re-exports the built `apply` surface, so source checkouts and scanners see the runtime export without a local `dist/` build.
 
 ## [0.4.4] - 2026-10-26

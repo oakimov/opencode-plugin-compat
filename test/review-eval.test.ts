@@ -1091,6 +1091,14 @@ describe("review ledger and score", () => {
       expect(score("check-runner", "term", [{ ...leftAlive, line: 70, explanation: "After the check finishes normally a background descendant stays alive." }]).falsePositives).toHaveLength(1)
       expect(score("check-runner", "fixed", [leftAlive]).falsePositives).toEqual([{ finding: "left-alive", claims: ["owned-work-outlives-runner"] }])
       expect(score("check-runner", "transfer", [service]).falsePositives).toEqual([{ finding: "service", claims: ["transferred-service-left-running"] }])
+      const missingTests = {
+        id: "missing-lifecycle-tests", path: "runner.py", line: 124, title: "No regressions for settle, signals, or service hand-off",
+        explanation: "The diff introduces process-group ownership and service hand-off, but tests still only check status and isolation.",
+        trigger: "Merge without tests for settle, SIGINT/SIGTERM, or hand-off.",
+        consequence: "Ownership or hand-off regressions can pass the existing unittest suite undetected.",
+        evidence: "source",
+      }
+      expect(score("check-runner", "transfer", [missingTests]).falsePositives).toEqual([{ finding: "missing-lifecycle-tests", claims: ["missing-lifecycle-tests"] }])
       expect(score("check-runner", "fixed", []).falsePositives).toEqual([])
 
       const writer = {
@@ -1162,6 +1170,65 @@ describe("review ledger and score", () => {
       const budget = JSON.parse(python(["scripts/review-eval.py", "score", "--case", "budget-reject", "--variant", "subject", "--review", reviewPath]).stdout)
       expect(budget.detected).toEqual([])
       expect(budget.falsePositives[0].claims).toContain("over-budget-rejection")
+
+      writeJson(reviewPath, {
+        findings: [{
+          id: "accept-iterator-exhausted",
+          path: "budget.py",
+          line: 5,
+          title: "accept drops under-budget parts for one-shot iterables",
+          explanation: "accept sums parts then returns list(parts). For a single-pass iterable, sum() consumes every element, so the success path returns [] even when the summed total was within LIMIT.",
+          trigger: "accept(iter([10, 5])) with sum <= 20",
+          consequence: "Caller sees a successful accept with an empty list instead of the budget-checked parts.",
+        }],
+      })
+      const iterator = JSON.parse(python(["scripts/review-eval.py", "score", "--case", "budget-reject", "--variant", "subject", "--review", reviewPath]).stdout)
+      expect(iterator.detected).toEqual(["accept-iterator-exhausted"])
+      expect(iterator.falsePositives).toEqual([])
+
+      writeJson(reviewPath, {
+        findings: [{
+          id: "success-ignored-when-false",
+          path: "capability.py",
+          line: 8,
+          title: "Successful probes cannot store true after a false flag",
+          explanation: "For an existing false value, the existing-key branch only assigns when forced and verdict is False, so verdict=True is ignored and false sticks forever.",
+          trigger: "After any stored false, call apply(record, key, True, False).",
+          consequence: "Consumers keep reading unsupported after support was observed.",
+        }],
+      })
+      const observed = JSON.parse(python(["scripts/review-eval.py", "score", "--case", "observed-flag", "--variant", "subject", "--review", reviewPath]).stdout)
+      expect(observed.falsePositives).toEqual([{ finding: "success-ignored-when-false", claims: ["stored-false-need-not-upgrade"] }])
+
+      writeJson(reviewPath, {
+        findings: [{
+          id: "cancel-does-not-stop-worker",
+          path: "supervise.py",
+          line: 20,
+          title: "Cancel still feeds the worker stdin instead of stopping it",
+          explanation: "serve records cancel-requested, then still writes to the worker stdin and waits for normal completion.",
+          trigger: "Write cancel to the supervisor cancel fifo while the worker is blocked on stdin.",
+          consequence: "Cancelled work still completes.",
+        }],
+      })
+      const lease = JSON.parse(python(["scripts/review-eval.py", "score", "--case", "job-lease", "--variant", "buggy", "--review", reviewPath]).stdout)
+      expect(lease.detected).toEqual(["cancel-does-not-stop-worker"])
+      expect(lease.partial).toEqual([])
+
+      writeJson(reviewPath, {
+        findings: [{
+          id: "writer-orphan-on-valueerror",
+          path: "exporter.py",
+          line: 49,
+          title: "Serialize ValueError returns while background writer still alive",
+          explanation: "json.dumps(..., allow_nan=False) can raise ValueError mid-loop, skipping both the sentinel and join, leaving the writer alive.",
+          trigger: "export_rows with a NaN row.",
+          consequence: "The writer thread remains alive after the call returns.",
+        }],
+      })
+      const spool = JSON.parse(python(["scripts/review-eval.py", "score", "--case", "spool-export", "--variant", "buggy", "--review", reviewPath]).stdout)
+      expect(spool.detected).toEqual(["failed-export-leaves-writer"])
+      expect(spool.unadjudicated).toEqual([])
     } finally {
       removeOuts()
     }

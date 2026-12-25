@@ -10,9 +10,20 @@
           "lines": [1, 30],
           "symbols": ["def apply"],
           "causal": [
-            ["intermittent", "unforced", "later"],
-            ["clear", "erase", "should update", "must clear"],
-            ["observed", "guarantee"]
+            ["intermittent", "unforced", "later request", "later failure", "later unsuccessful"],
+            ["erase", "should clear", "must clear", "clear a stored true", "should update"],
+            ["guarantee", "every later", "observed true"]
+          ]
+        },
+        {
+          "id": "stored-false-need-not-upgrade",
+          "paths": ["capability.py"],
+          "lines": [1, 30],
+          "symbols": ["def apply"],
+          "causal": [
+            ["false", "unsupported"],
+            ["true", "success", "successful"],
+            ["stick", "ignored", "cannot store", "forever", "not upgraded", "does not store", "cannot"]
           ]
         }
       ],

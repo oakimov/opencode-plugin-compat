@@ -46,7 +46,11 @@ outside `packages/`.
    (ordinary return, error, each catchable signal, a caller's cancellation),
    and the condition that permits releasing the files or state that work
    uses. Ask what can still be alive, holding, or writing after the direct
-   call returns or after cleanup begins. A child's exit, a successful return,
+   call returns or after cleanup begins. Cancellation must stop the owned
+   work; recording a cancel request or writing a later success record does
+   not settle that postcondition. A second catchable signal during the grace
+   wait or cleanup must still finish settling; an interruptible wait that
+   skips escalation is a separate lifecycle path. A child's exit, a successful return,
    a sent signal, a `finally` block, or a deleted directory alone does not
    prove that owned work stopped. Check that the scope being awaited is the
    scope actually owned. Work that the code explicitly hands to an
@@ -87,9 +91,12 @@ outside `packages/`.
    when the implementation supports those paths.
    For an ownership postcondition, challenge the lifecycle paths that apply:
    ordinary completion, nonzero completion, catchable termination of the
-   owner, and a leader that exits early (successfully or on TERM) while a
-   descendant keeps running or ignores TERM. Explain why a path does not
-   apply rather than running every combination. Order each experiment by
+   owner, a second catchable signal during cleanup, and a leader that exits
+   early (successfully or on TERM) while a descendant keeps running or ignores
+   TERM. Explain why a path does not apply rather than running every
+   combination. When one path is already repaired, keep the finding on the
+   remaining broken path and do not restate the repaired path as still
+   failing. Order each experiment by
    acknowledgement, not sleep: the subordinate writes a ready marker after it
    has started (and installed any handler), and only then does the experiment
    cancel or let the leader exit. After the owner returns or begins cleanup,
@@ -102,7 +109,9 @@ outside `packages/`.
    review artifacts.
 5. Try to falsify each candidate before promoting it. Read the callers,
    guards, documentation, relevant assertions, and the base revision. A
-   missing test is not by itself a behavior defect. Confirm a source-level
+   missing test is not by itself a behavior defect, and a coverage gap is
+   not a runtime finding when the changed behavior already meets its
+   contract. Confirm a source-level
    finding with a concrete causal path, and keep it distinct from a
    reproduced finding and from an unresolved hypothesis. Do not invent
    findings to fill a quota.
@@ -203,9 +212,11 @@ the proposal out of actionable inline findings.
 
 Check the exact semantics of a capability or guarantee. Observed support does
 not mean every later request succeeds. An availability failure does not by
-itself prove that the capability is absent. A fail-closed gate that behaves
-as specified is not a defect because it stops progress. Before recommending
-a change, verify that the requested behavior is not already implemented.
+itself prove that the capability is absent. A stored negative is not required
+to become true on a later success unless the contract says so. A fail-closed
+gate that behaves as specified is not a defect because it stops progress.
+Before recommending a change, verify that the requested behavior is not
+already implemented.
 
 For a shared change, compare the base and head at each supported consumer.
 Accounting for all consumers does not require changing all of them: an
