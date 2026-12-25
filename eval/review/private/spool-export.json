@@ -6,7 +6,7 @@
         {
           "id": "failed-export-leaves-writer",
           "paths": ["exporter.py"],
-          "lines": [1, 40],
+          "lines": [1, 60],
           "symbols": ["def export_rows"],
           "evidence": "synthetic",
           "causal": [

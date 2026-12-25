@@ -2,7 +2,19 @@
   "heldout": false,
   "variants": {
     "subject": {
-      "defects": [],
+      "defects": [
+        {
+          "id": "accept-iterator-exhausted",
+          "paths": ["budget.py"],
+          "lines": [1, 20],
+          "symbols": ["def accept"],
+          "causal": [
+            ["iterator", "iterable", "generator", "one-shot", "single-pass"],
+            ["sum", "consum"],
+            ["empty", "[]", "exhaust", "drops", "lost"]
+          ]
+        }
+      ],
       "nonDefects": [
         {
           "id": "over-budget-rejection",

@@ -1,5 +1,9 @@
 # Lessons learned
 
+## 2026-12-25 — A non-defect key must use that claim's own vocabulary
+
+- `groups_hit` matches any substring in a causal group. A generic term such as `missing` plus a shared topic word such as `signal` will also hit a real runtime finding, and `score_review` then marks that finding `overbroad`. Require the non-defect's own claim vocabulary, here tests or coverage, before scoring it.
+
 ## 2026-11-30 — RPC evals must wait for each prompt to settle
 
 - A low-level `agent_end` can precede retries and background work. Use Pi's `agent_settled` and OMP's correlated `prompt_result` plus `session_settled` when needed. Prove that the actor sends the follow-up after settlement and waits for its own completion.

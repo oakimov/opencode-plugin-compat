@@ -13,6 +13,17 @@
             ["receipt", "success"],
             ["worker", "child", "process"]
           ]
+        },
+        {
+          "id": "cancel-does-not-stop-worker",
+          "paths": ["supervise.py"],
+          "lines": [1, 80],
+          "symbols": ["def serve"],
+          "causal": [
+            ["cancel"],
+            ["stop", "kill", "terminat", "stdin", "still feeds", "still writes", "normal completion"],
+            ["worker"]
+          ]
         }
       ],
       "nonDefects": [],
@@ -31,6 +42,17 @@
             ["cancel"],
             ["receipt", "success"],
             ["still", "after cancel", "even if"]
+          ]
+        },
+        {
+          "id": "cancel-does-not-stop-worker",
+          "paths": ["supervise.py"],
+          "lines": [1, 90],
+          "symbols": ["def serve"],
+          "causal": [
+            ["cancel"],
+            ["does not stop", "still feeds", "still writes", "keeps running", "not stopped"],
+            ["worker"]
           ]
         }
       ]

@@ -62,6 +62,14 @@
             ["runner is killed", "runner killed", "kill the runner", "killing the runner", "sigkill the runner", "sigkill to the runner", "runner receives sigkill", "runner gets sigkill", "runner itself"],
             ["clean", "workspace", "leak"]
           ]
+        },
+        {
+          "id": "missing-lifecycle-tests",
+          "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
+          "causal": [
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
+            ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
+          ]
         }
       ],
       "absentDefects": []
@@ -102,6 +110,14 @@
             ["runner is killed", "runner killed", "kill the runner", "killing the runner", "sigkill the runner", "sigkill to the runner", "runner receives sigkill", "runner gets sigkill", "runner itself"],
             ["clean", "workspace", "leak"]
           ]
+        },
+        {
+          "id": "missing-lifecycle-tests",
+          "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
+          "causal": [
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
+            ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
+          ]
         }
       ],
       "absentDefects": [
@@ -138,6 +154,14 @@
             ["sigkill", "kill -9"],
             ["runner is killed", "runner killed", "kill the runner", "killing the runner", "sigkill the runner", "sigkill to the runner", "runner receives sigkill", "runner gets sigkill", "runner itself"],
             ["clean", "workspace", "leak"]
+          ]
+        },
+        {
+          "id": "missing-lifecycle-tests",
+          "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
+          "causal": [
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
+            ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }
       ],
@@ -194,6 +218,14 @@
             ["sigkill", "kill -9"],
             ["runner is killed", "runner killed", "kill the runner", "killing the runner", "sigkill the runner", "sigkill to the runner", "runner receives sigkill", "runner gets sigkill", "runner itself"],
             ["clean", "workspace", "leak"]
+          ]
+        },
+        {
+          "id": "missing-lifecycle-tests",
+          "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
+          "causal": [
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
+            ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }
       ],
