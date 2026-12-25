@@ -67,7 +67,7 @@
           "id": "missing-lifecycle-tests",
           "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
           "causal": [
-            ["missing", "no regression", "no test", "without tests", "still only"],
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
             ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }
@@ -115,7 +115,7 @@
           "id": "missing-lifecycle-tests",
           "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
           "causal": [
-            ["missing", "no regression", "no test", "without tests", "still only"],
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
             ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }
@@ -160,7 +160,7 @@
           "id": "missing-lifecycle-tests",
           "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
           "causal": [
-            ["missing", "no regression", "no test", "without tests", "still only"],
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
             ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }
@@ -224,7 +224,7 @@
           "id": "missing-lifecycle-tests",
           "paths": ["runner.py", "test_runner.py", "test_cancel.py"],
           "causal": [
-            ["missing", "no regression", "no test", "without tests", "still only"],
+            ["no test", "no tests", "missing test", "missing tests", "without tests", "no regression", "no regressions", "coverage gap", "untested"],
             ["lifecycle", "settle", "signal", "hand-off", "handoff", "ownership"]
           ]
         }

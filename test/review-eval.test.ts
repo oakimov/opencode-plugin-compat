@@ -1099,6 +1099,17 @@ describe("review ledger and score", () => {
         evidence: "source",
       }
       expect(score("check-runner", "transfer", [missingTests]).falsePositives).toEqual([{ finding: "missing-lifecycle-tests", claims: ["missing-lifecycle-tests"] }])
+      const missingHandler = {
+        id: "missing-handler", path: "runner.py", line: 30,
+        title: "Missing SIGTERM handler: the signal's default action kills the runner before workspace cleanup",
+        explanation: "There is no SIGTERM handler, so the default action kills the runner.",
+        trigger: "Send SIGTERM to the runner.", consequence: "Workspace cleanup is skipped.",
+        evidence: "synthetic",
+      }
+      const buggyHandler = score("check-runner", "buggy", [missingHandler])
+      expect(buggyHandler.detected).toEqual(["sigterm-skips-cleanup"])
+      expect(buggyHandler.overbroad).toEqual([])
+      expect(score("check-runner", "transfer", [missingHandler]).falsePositives).toEqual([])
       expect(score("check-runner", "fixed", []).falsePositives).toEqual([])
 
       const writer = {
